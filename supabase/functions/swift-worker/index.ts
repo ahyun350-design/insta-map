@@ -1,4 +1,5 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
+import { buildFcmMessage } from "./build_fcm_message.ts";
 
 const FIREBASE_PROJECT_ID = Deno.env.get("FIREBASE_PROJECT_ID")!;
 const FIREBASE_CLIENT_EMAIL = Deno.env.get("FIREBASE_CLIENT_EMAIL")!;
@@ -55,28 +56,8 @@ async function getAccessToken(): Promise<string> {
 
 async function sendPush(token: string, title: string, body: string, data: Record<string, string>) {
   const accessToken = await getAccessToken();
-  const message = {
-    message: {
-      token,
-      notification: { title, body },
-      data,
-      apns: {
-        headers: {
-          "apns-priority": "10",
-          "apns-push-type": "alert",
-        },
-        payload: {
-          aps: {
-            sound: "default",
-            "mutable-content": 1,
-          },
-        },
-      },
-      android: {
-        priority: "HIGH",
-      },
-    },
-  };
+  const message = buildFcmMessage(token, title, body, data);
+  const pushType = data.type ?? "unknown";
   const resp = await fetch(
     `https://fcm.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/messages:send`,
     {
@@ -90,7 +71,9 @@ async function sendPush(token: string, title: string, body: string, data: Record
   );
   const respJson = await resp.json();
   if (resp.status !== 200) {
-    console.error("[FCM] error", resp.status, JSON.stringify(respJson));
+    console.error("[FCM] error", resp.status, JSON.stringify(respJson), pushType);
+  } else {
+    console.log("[FCM] ok", resp.status, pushType);
   }
   return respJson;
 }
