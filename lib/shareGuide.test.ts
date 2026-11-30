@@ -14,7 +14,7 @@ describe("share guide content reuses Whats New share_extension", () => {
   it("adds more-tip line not in Whats New body", () => {
     const slide = WHATS_NEW_PACK_V1.slides.find((s) => s.id === "share_extension")!;
     assert.equal(slide.body.includes("더 보기"), false);
-    assert.match(SHARE_GUIDE_MORE_TIP, /더 보기/);
+    assert.match(SHARE_GUIDE_MORE_TIP, /^PindMap이 안 보이면.*더 보기/);
   });
 });
 
