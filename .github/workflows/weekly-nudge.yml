@@ -1,0 +1,47 @@
+# Thursday 19:00 KST weekly re-engagement nudge.
+# Default dry-run unless app_config.weekly_nudge_enabled=true (keep false until ready).
+# only=admin for manual admin test: workflow_dispatch input.
+#
+# Secrets:
+#   REMATCH_SECRET — same as rematch / Railway
+#   APP_URL        — e.g. https://pindmap.com (no trailing slash)
+
+name: weekly-nudge
+
+on:
+  schedule:
+    - cron: "0 10 * * 4" # UTC 10:00 = KST 19:00 Thursday
+  workflow_dispatch:
+    inputs:
+      only_admin:
+        description: "Send only to admin (?only=admin)"
+        type: boolean
+        default: false
+
+jobs:
+  nudge:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Call weekly-nudge
+        env:
+          REMATCH_SECRET: ${{ secrets.REMATCH_SECRET }}
+          APP_URL: ${{ secrets.APP_URL }}
+          ONLY_ADMIN: ${{ github.event_name == 'workflow_dispatch' && inputs.only_admin }}
+        run: |
+          set -euo pipefail
+          if [ -z "${REMATCH_SECRET:-}" ] || [ -z "${APP_URL:-}" ]; then
+            echo "missing REMATCH_SECRET or APP_URL"
+            exit 1
+          fi
+          BASE="${APP_URL%/}"
+          QS=""
+          if [ "${ONLY_ADMIN}" = "true" ]; then
+            QS="?only=admin"
+          fi
+          echo "POST ${BASE}/api/cron/weekly-nudge${QS}"
+          curl -fsS -X POST \
+            -H "Authorization: Bearer ${REMATCH_SECRET}" \
+            -H "Content-Type: application/json" \
+            "${BASE}/api/cron/weekly-nudge${QS}"
+          echo

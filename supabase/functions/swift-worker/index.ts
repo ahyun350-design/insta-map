@@ -191,6 +191,24 @@ Deno.serve(async (req) => {
         title = "장소 추출";
         body = outcomeText;
         pushData = { type: "extract_share_outcome" };
+      } else if (record.type === "weekly_nudge") {
+        const raw = String(record.target_text || "").trim();
+        const pipe = raw.indexOf("|");
+        const campaign =
+          pipe > 0 && (raw.startsWith("weekly_a|") || raw.startsWith("weekly_b|"))
+            ? raw.slice(0, pipe)
+            : String(record.target_id || "weekly_a");
+        const nudgeBody = pipe > 0 ? raw.slice(pipe + 1) : raw;
+        if (!nudgeBody) {
+          await recordPushResult(recipientId || null, buildPushResultMeta({
+            notifType: "weekly_nudge",
+            skippedReason: "empty_outcome_text",
+          }));
+          return new Response("skip notification type", { status: 200 });
+        }
+        title = "핀맵";
+        body = nudgeBody;
+        pushData = { type: "weekly_nudge", campaign };
       } else {
         await recordPushResult(recipientId || null, buildPushResultMeta({
           notifType: String(record.type || "unknown"),

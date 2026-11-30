@@ -39,7 +39,15 @@ import {
 import { loadBootFailReport, type BootFailReport } from "@/lib/webviewRecovery";
 import { usePushNotifications } from "@/lib/usePushNotifications";
 import { InAppNotificationToast } from "@/components/InAppNotificationToast";
+import { ShareGuideCard } from "@/components/ShareGuideCard";
 import { ExtractLoadingOverlay, EXTRACT_EMPTY_RESULT_RAW } from "@/components/ExtractLoadingOverlay";
+import {
+  markShareFlowUsed,
+  markShareGuideSeen,
+  readShareFlowUsed,
+  readShareGuideSeen,
+  shouldShowShareGuide,
+} from "@/lib/shareGuide";
 import {
   clearExtractReviewPending,
   fetchPendingExtractReviewJobs,
@@ -1862,6 +1870,7 @@ function HomePageContent() {
   const [followingIds, setFollowingIds] = useState<string[]>([]);
   const [notifications, setNotifications] = useState<Notification[]>([]);
   const [showNotifications, setShowNotifications] = useState(false);
+  const [shareGuideOpen, setShareGuideOpen] = useState(false);
   const {
     current: inAppNotificationCurrent,
     enqueue: enqueueInAppNotification,
@@ -6615,6 +6624,38 @@ function HomePageContent() {
             resultPlaces: places.length,
             newlyAddedCount,
           });
+          // First-save share guide (once) — after successful place insert
+          if (displayCount >= 1 && userIdRef.current) {
+            const guideUserId = userIdRef.current;
+            void (async () => {
+              try {
+                const localSeen = readShareGuideSeen();
+                let hasShareReceived = readShareFlowUsed();
+                if (!hasShareReceived) {
+                  const { data: shareRows } = await supabase
+                    .from("user_events")
+                    .select("id")
+                    .eq("user_id", guideUserId)
+                    .eq("event", "share_received")
+                    .limit(1);
+                  hasShareReceived = Array.isArray(shareRows) && shareRows.length > 0;
+                }
+                if (
+                  shouldShowShareGuide({
+                    placeCount: displayCount,
+                    localSeen,
+                    hasShareReceived,
+                    extractEntry: "app",
+                  })
+                ) {
+                  track("share_guide_shown");
+                  setShareGuideOpen(true);
+                }
+              } catch (err) {
+                console.warn("[shareGuide] check failed", err);
+              }
+            })();
+          }
           return;
         }
 
@@ -7806,7 +7847,7 @@ function HomePageContent() {
           },
           (payload) => {
             const newNotification = payload.new as Notification;
-            // extract_complete stays push-only; extract_share_outcome is listed (no toast — self actor)
+            // extract_complete / weekly_nudge stay push-only; extract_share_outcome is listed (no toast — self actor)
             if (
               newNotification.type !== "like" &&
               newNotification.type !== "comment" &&
@@ -10737,6 +10778,7 @@ function HomePageContent() {
   const recentShareExtractRef = useRef<{ url: string; at: number } | null>(null);
 
   const startShareExtractOnce = useCallback((instagramUrl: string) => {
+    markShareFlowUsed();
     const cleaned = cleanInstagramUrl(instagramUrl);
     if (!cleaned) return;
     const prev = recentShareExtractRef.current;
@@ -22554,6 +22596,15 @@ function HomePageContent() {
         pack={whatsNewPack}
         onClose={() => {
           setWhatsNewPack(null);
+        }}
+      />
+    ) : null}
+    {shareGuideOpen ? (
+      <ShareGuideCard
+        onDismiss={() => {
+          markShareGuideSeen();
+          track("share_guide_dismissed");
+          setShareGuideOpen(false);
         }}
       />
     ) : null}
