@@ -15,8 +15,11 @@ import {
   RPC_CANDIDATES,
   chainAliasQuery,
   collapseSamePlaces,
+  isRegionToken,
   kakaoAddressDocToHit,
   looksLikeAddressQuery,
+  nameQueryForRpc,
+  parseRegionNameQuery,
   rerankPlaceHits,
   unionPlaceHits,
   type MapSearchApiResponse,
@@ -204,30 +207,35 @@ export async function POST(req: Request) {
 
   const t0 = Date.now();
   const admin = getSupabaseAdmin();
+  const mapCenter = hasCenter ? { lat, lng } : null;
+  // Resolve region first so RPC distance uses the place the query names (대부도…), not the map.
+  const anchor = await areaAnchor(admin, q, mapCenter);
+  const rpcCenter = anchor ?? mapCenter;
   const rpc = (p_q: string) => {
     const start = Date.now();
     return admin
       .rpc("search_map_admin", {
         p_q,
-        p_lat: hasCenter ? lat : null,
-        p_lng: hasCenter ? lng : null,
+        p_lat: rpcCenter ? rpcCenter.lat : null,
+        p_lng: rpcCenter ? rpcCenter.lng : null,
         p_limit: RPC_CANDIDATES,
       })
       .then((r) => ({ ...r, ms: Date.now() - start }));
   };
+  // Peel region tokens for the name RPC ("대부도 석화구이 소머리국밥" → "석화구이 소머리국밥").
+  const nameQ = nameQueryForRpc(q) ?? q;
   // Chain alias ("메가커피" → registered "메가엠지씨커피"): at most one extra RPC.
-  const aliasQ = chainAliasQuery(q);
+  const aliasQ = chainAliasQuery(nameQ);
   const wantAddress = looksLikeAddressQuery(q);
   const jusoStart = Date.now();
   const jusoPromise = wantAddress
     ? jusoSearch(q).then((r) => ({ ...r, ms: Date.now() - jusoStart }))
     : Promise.resolve(null);
 
-  const [db, dbAlias, juso, anchor] = await Promise.all([
-    rpc(q),
+  const [db, dbAlias, juso] = await Promise.all([
+    rpc(nameQ),
     aliasQ ? rpc(aliasQ) : Promise.resolve(null),
     jusoPromise,
-    areaAnchor(admin, q, hasCenter ? { lat, lng } : null),
   ]);
   const toHits = (r: { data: unknown; error: unknown } | null) =>
     !r || r.error
@@ -263,37 +271,105 @@ export async function POST(req: Request) {
 }
 
 /**
- * "이디야 강남": the 역·동·구·시 the last word names — same pick as search_map_admin's area token
- * (exact name, then "…동", then nearest). Small catalog table, name_norm prefix only.
+ * Region centre for "지역 + 이름" queries. Tries every region token (not only the last word):
+ * map_search_catalog (동·구·시·역 + 관광·랜드마크), then live Kakao keyword for the token.
+ * Most specific token last wins (제주 협재 → 협재). Never stores Kakao rows.
  */
 async function areaAnchor(
   admin: ReturnType<typeof getSupabaseAdmin>,
   q: string,
   center: { lat: number; lng: number } | null,
 ): Promise<{ lat: number; lng: number } | null> {
+  const parsed = parseRegionNameQuery(q);
   const words = q.split(" ");
-  if (words.length < 2) return null;
-  let tok = words[words.length - 1]!.toLowerCase().replace(/[\s·.,'"\-_/()]+/g, "");
-  if (/역$/.test(tok) && tok.length > 2) tok = tok.slice(0, -1);
-  if (tok.length < 2 || /[%_\\]/.test(tok)) return null;
+  // Prefer peeled region tokens; else last word (이디야 강남) via catalog only — never Kakao
+  // for non-region last words ("투썸 플레이스" must not geocode "플레이스").
+  const knownRegions = parsed.regionTokens.length > 0;
+  const candidates = knownRegions
+    ? parsed.regionTokens
+    : words.length >= 2
+      ? [words[words.length - 1]!]
+      : [];
+  if (!candidates.length) return null;
+
+  for (let i = candidates.length - 1; i >= 0; i--) {
+    let tok = candidates[i]!.toLowerCase().replace(/[\s·.,'"\-_/()]+/g, "");
+    if (/역$/.test(tok) && tok.length > 2) tok = tok.slice(0, -1);
+    if (tok.length < 2 || /[%_\\]/.test(tok)) continue;
+
+    const fromCatalog = await catalogAnchor(
+      admin,
+      tok,
+      center,
+      knownRegions /* allow tour/landmark when we know it's a region */,
+    );
+    if (fromCatalog) return fromCatalog;
+
+    // Live Kakao only for recognised region tokens (대부도·협재…), never for "플레이스".
+    if (knownRegions || isRegionToken(candidates[i]!)) {
+      const fromKakao = await kakaoRegionAnchor(tok);
+      if (fromKakao) return fromKakao;
+    }
+  }
+  return null;
+}
+
+async function catalogAnchor(
+  admin: ReturnType<typeof getSupabaseAdmin>,
+  tok: string,
+  center: { lat: number; lng: number } | null,
+  includeTour = false,
+): Promise<{ lat: number; lng: number } | null> {
+  const sources = includeTour
+    ? (["station", "dong", "gu", "si", "tour", "landmark"] as const)
+    : (["station", "dong", "gu", "si"] as const);
   const { data, error } = await admin
     .from("map_search_catalog")
-    .select("name_norm, lat, lng")
-    .in("source", ["station", "dong", "gu", "si"])
+    .select("name_norm, lat, lng, source")
+    .in("source", [...sources])
     .like("name_norm", `${tok}%`)
     .limit(20);
   if (error || !data?.length) return null;
-  const rows = (data as Array<{ name_norm: string; lat: number; lng: number }>).filter(
-    (r) => r.name_norm.length <= tok.length + 2,
+  const rows = (data as Array<{ name_norm: string; lat: number; lng: number; source: string }>).filter(
+    (r) =>
+      r.name_norm.length <= tok.length + 2 ||
+      (includeTour && (r.source === "tour" || r.source === "landmark")),
   );
+  if (!rows.length) return null;
   const near = (r: { lat: number; lng: number }) =>
     center ? Math.abs(r.lat - center.lat) + Math.abs(r.lng - center.lng) : 0;
+  const adminSrc = (s: string) => (s === "dong" || s === "gu" || s === "si" || s === "station" ? 0 : 1);
   rows.sort(
     (a, b) =>
       Number(b.name_norm === tok) - Number(a.name_norm === tok) ||
       Number(b.name_norm === `${tok}동`) - Number(a.name_norm === `${tok}동`) ||
+      adminSrc(a.source) - adminSrc(b.source) ||
       near(a) - near(b),
   );
   const top = rows[0];
   return top && Number.isFinite(top.lat) && Number.isFinite(top.lng) ? { lat: top.lat, lng: top.lng } : null;
+}
+
+/** Live Kakao keyword for a single region token → first coordinate (display/anchor only). */
+async function kakaoRegionAnchor(tok: string): Promise<{ lat: number; lng: number } | null> {
+  const restKey = process.env.KAKAO_REST_API_KEY?.trim();
+  if (!restKey) return null;
+  const url = new URL("https://dapi.kakao.com/v2/local/search/keyword.json");
+  url.searchParams.set("query", tok);
+  url.searchParams.set("size", "1");
+  try {
+    const res = await fetch(url.toString(), {
+      headers: { Authorization: `KakaoAK ${restKey}` },
+      cache: "no-store",
+      signal: AbortSignal.timeout(800),
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { documents?: Array<{ x?: string; y?: string }> };
+    const doc = data.documents?.[0];
+    const lat = parseFloat(String(doc?.y ?? ""));
+    const lng = parseFloat(String(doc?.x ?? ""));
+    return Number.isFinite(lat) && Number.isFinite(lng) ? { lat, lng } : null;
+  } catch {
+    return null;
+  }
 }

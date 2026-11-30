@@ -13442,11 +13442,11 @@ function HomePageContent() {
       lastSearchLevelRef.current = expandedMapRef.current?.getLevel?.() ?? null;
       setMapSearchCenter(center);
       // Loading sheet right away; rows fill in as each half lands.
+      // Keep the typed query so the user can edit / re-search; only × clears it.
       setMapSearchResults([]);
       setMapSearchLabel(trimmed);
       setMapSearchLoading(true);
       setIsMapSearchSheetOpen(true);
-      setSearchQuery("");
 
       const timing = { oursMs: 0, dbMs: null as number | null, kakaoMs: null as number | null, kakaoServerMs: null as number | null, firstRenderMs: 0, finalRenderMs: 0, kakaoUsed: false };
       const kakaoP = fetchAdminKakaoSearch(trimmed, center, t0 + ADMIN_KAKAO_KEYWORD_TIMEOUT_MS).then((k) => {
