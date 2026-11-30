@@ -70,7 +70,7 @@ test("jibun address: exact card + building places for known lots", async ({ brow
 
   // before: strip address hits (simulates road-only juso gate)
   let stripAddresses = true;
-  await page.route("**/api/admin/map-search", async (route) => {
+  const stripAddressRoute = async (route: Route) => {
     if (route.request().method() !== "POST") {
       await withE2e(route);
       return;
@@ -89,7 +89,9 @@ test("jibun address: exact card + building places for known lots", async ({ brow
       contentType: "application/json",
       body: JSON.stringify({ ...json, hits }),
     });
-  });
+  };
+  await page.route("**/api/admin/map-search", stripAddressRoute);
+  await page.route("**/api/admin/map-search-kf", stripAddressRoute);
 
   await page.addInitScript(({ k }) => {
     const w = window as unknown as Record<string, unknown>;

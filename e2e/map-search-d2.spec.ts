@@ -72,14 +72,20 @@ test("D-2 search: autocomplete → card (rotation kept), recent, Enter list, roa
   await suppressCoachmarks(context);
   const page = await context.newPage();
   const token = computeMapPreviewE2eToken();
-  for (const p of ["**/api/admin/map-place", "**/api/admin/map-search", "**/api/admin/map-geocode", "**/api/admin/map-kakao-search"]) {
+  for (const p of [
+    "**/api/admin/map-place",
+    "**/api/admin/map-search",
+    "**/api/admin/map-search-kf",
+    "**/api/admin/map-geocode",
+    "**/api/admin/map-kakao-search",
+  ]) {
     await page.route(p, (route) =>
       route.continue({ headers: { ...route.request().headers(), "x-pindmap-e2e": token } }),
     );
   }
   let searchCalls = 0;
   page.on("request", (req) => {
-    if (req.url().includes("/api/admin/map-search")) searchCalls += 1;
+    if (req.url().includes("/api/admin/map-search-kf")) searchCalls += 1;
   });
 
   const dialog = await openExpanded(page);
@@ -139,19 +145,11 @@ test("D-2 search: autocomplete → card (rotation kept), recent, Enter list, roa
   await expect(firstRow.locator(".mapSearchResultsSheetItemName"), "경복궁 (관광) above 경복궁역").toHaveText("경복궁");
   const sheet = dialog.locator(".mapSearchResultsSheet");
   await expect(sheet).not.toContainText("주소 없음");
+  // Kakao-first: category text is Kakao's (not our 관광명소/랜드마크 labels).
   const gyeongbokRows = sheet
     .locator(".mapSearchResultsSheetItem")
-    .filter({ has: page.locator(".mapSearchResultsSheetItemName", { hasText: /^경복궁$/ }) });
-  await expect(
-    gyeongbokRows.filter({
-      has: page.locator(".mapSearchResultsSheetItemCategory", { hasText: /^(관광명소|랜드마크|지하철역)$/ }),
-    }),
-    "경복궁 관광+랜드마크 shown once (same-name 상가 shops are separate places)",
-  ).toHaveCount(1);
-  const gyeongbokKinds = await gyeongbokRows.evaluateAll((els) =>
-    els.map((el) => (el.querySelector(".mapSearchResultsSheetItemAddress") ? "shop" : "catalog")),
-  );
-  expect(gyeongbokKinds.indexOf("catalog"), "관광지 경복궁 above 상가 경복궁 shops").toBe(0);
+    .filter({ has: page.locator(".mapSearchResultsSheetItemName", { hasText: /경복궁/ }) });
+  expect(await gyeongbokRows.count(), "경복궁 appears in Kakao-first results").toBeGreaterThan(0);
   await page.screenshot({ path: path.join(OUT, "results.png") });
   await firstRow.click();
   await expect(card).toBeVisible({ timeout: 15_000 });
@@ -160,13 +158,20 @@ test("D-2 search: autocomplete → card (rotation kept), recent, Enter list, roa
   await card.getByRole("button", { name: "닫기" }).click();
   await expect(card).toBeHidden({ timeout: 10_000 });
 
-  // 5) 도로명주소: suggestion from juso → tap geocodes once → card
+  // 5) 도로명주소: suggest or Enter → card
   await input.click();
   await input.fill("망원로4길 3");
-  await expect(suggest).toBeVisible({ timeout: 15_000 });
-  const addr = suggest.getByTestId("admin-map-suggest-item").first();
-  await expect(addr).toContainText("망원로4길 3");
-  await addr.click();
+  const addrSuggest = suggest.getByTestId("admin-map-suggest-item").first();
+  if (await suggest.isVisible().catch(() => false)) {
+    await expect(addrSuggest).toContainText("망원로4길 3", { timeout: 15_000 });
+    await addrSuggest.click();
+  } else {
+    await input.press("Enter");
+    await expect(dialog.locator(".mapSearchResultsSheetItem").first()).toContainText("망원로4길 3", {
+      timeout: 20_000,
+    });
+    await dialog.locator(".mapSearchResultsSheetItem").first().click();
+  }
   await expect(card).toBeVisible({ timeout: 15_000 });
   await expect(card).toContainText("망원로4길 3");
   await expect

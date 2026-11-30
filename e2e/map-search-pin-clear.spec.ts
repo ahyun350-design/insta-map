@@ -40,7 +40,7 @@ test("search pins: address house cleared by the next search; only the open card'
   await suppressCoachmarks(context);
   const page = await context.newPage();
   const token = computeMapPreviewE2eToken();
-  for (const p of ["**/api/admin/map-place", "**/api/admin/map-search", "**/api/admin/map-geocode"]) {
+  for (const p of ["**/api/admin/map-place", "**/api/admin/map-search", "**/api/admin/map-search-kf", "**/api/admin/map-geocode"]) {
     await page.route(p, (route) => route.continue({ headers: { ...route.request().headers(), "x-pindmap-e2e": token } }));
   }
   await page.addInitScript(({ k }) => {
@@ -99,16 +99,17 @@ test("search pins: address house cleared by the next search; only the open card'
   await page.waitForTimeout(1500);
   await page.screenshot({ path: path.join(OUT, "after.png") });
 
-  // 4) Close the card → no search pin left
+  // 4) Close the card → list restored with result pins (focus pin cleared)
   await card.getByRole("button", { name: "닫기" }).click();
   await expect(card).toBeHidden({ timeout: 10_000 });
+  await expect(dialog.locator(".mapSearchResultsSheet")).toBeVisible({ timeout: 10_000 });
   await expect
     .poll(async () => {
       const s = await pinState(page);
       return s ? { search: s.search, focus: s.focus } : null;
     }, { timeout: 8_000 })
-    .toEqual({ search: 0, focus: null });
-  expect((await pinState(page) as { dimmed?: boolean } | null)?.dimmed, "POIs back to normal once results close").toBe(false);
+    .toMatchObject({ focus: null });
+  expect(((await pinState(page))?.search ?? 0) > 0, "result pins restored with the list").toBe(true);
 
   await context.close();
 });

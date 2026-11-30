@@ -29,6 +29,8 @@ export type OurPlaceHit = {
   /** Station only: line refs + primary colour (from korea-station-labels). */
   lines?: string[];
   lineColour?: string | null;
+  /** Distinct PindMap savers (name + ≤100m); search badge only. */
+  pinSaveCount?: number | null;
 };
 
 export type OurAddressHit = {
@@ -50,6 +52,8 @@ export type KakaoKeywordHit = {
   placeUrl: string | null;
   lat: number;
   lng: number;
+  /** Distinct PindMap savers matched name + ≤100m (badge only). */
+  pinSaveCount?: number | null;
 };
 
 export type OurHit = OurPlaceHit | OurAddressHit | KakaoKeywordHit;
@@ -63,6 +67,22 @@ export type MapSearchApiResponse = {
     dbError: string | null;
     jusoError: string | null;
     /** "이디야 강남": the 동·역·구 point the query names (distance origin for ranking). */
+    anchor?: { lat: number; lng: number } | null;
+  };
+};
+
+/** Kakao-first admin search response (map-search-kf). */
+export type MapSearchKfApiResponse = {
+  hits: OurHit[];
+  diag: {
+    ms: number;
+    dbMs: number | null;
+    kakaoMs: number | null;
+    kakaoCalls: number;
+    dbError: string | null;
+    kakaoError: string | null;
+    fallback: boolean;
+    fallbackReason: string | null;
     anchor?: { lat: number; lng: number } | null;
   };
 };
@@ -85,6 +105,8 @@ export type AdminSearchRow = {
   x?: string;
   /** Our place / address hit (Kakao rows have none). */
   _pindHit?: OurPlaceHit | OurAddressHit;
+  /** PinMap saver count for list badge ("핀맵 N명 저장"). */
+  pinSaveCount?: number | null;
 };
 
 export const SUGGEST_LIMIT = 8;
@@ -192,6 +214,7 @@ export function toSearchRow(hit: OurHit): AdminSearchRow {
       place_url: hit.placeUrl ?? "",
       y: String(hit.lat),
       x: String(hit.lng),
+      pinSaveCount: hit.pinSaveCount ?? null,
     };
   }
   if (hit.kind === "address") {
@@ -213,6 +236,7 @@ export function toSearchRow(hit: OurHit): AdminSearchRow {
     y: String(hit.lat),
     x: String(hit.lng),
     _pindHit: hit,
+    pinSaveCount: hit.pinSaveCount ?? null,
   };
 }
 

@@ -283,31 +283,43 @@ test("transit-v2: list / detail / stops expanded", async ({ browser }) => {
   await forceMapLibre(page);
 
   const token = computeMapPreviewE2eToken();
-  await page.route("**/api/admin/map-search", async (route) => {
-    await route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      body: JSON.stringify({
-        hits: [
-          {
-            kind: "place",
-            id: "landmark:nodeul-e2e",
-            source: "landmark",
-            name: NODEUL.name,
-            branch: null,
-            category: "여행",
-            address: "서울 용산구 양녕로 445",
-            floor: null,
-            lat: NODEUL.lat,
-            lng: NODEUL.lng,
-            distM: 4500,
-            score: 100,
-          },
-        ],
-        diag: { ms: 1, dbMs: 1, jusoMs: null, dbError: null, jusoError: null },
-      }),
+  const nodeulSearchBody = {
+    hits: [
+      {
+        kind: "place",
+        id: "landmark:nodeul-e2e",
+        source: "landmark",
+        name: NODEUL.name,
+        branch: null,
+        category: "여행",
+        address: "서울 용산구 양녕로 445",
+        floor: null,
+        lat: NODEUL.lat,
+        lng: NODEUL.lng,
+        distM: 4500,
+        score: 100,
+      },
+    ],
+    diag: {
+      ms: 1,
+      dbMs: 1,
+      kakaoMs: null,
+      kakaoCalls: 0,
+      dbError: null,
+      kakaoError: null,
+      fallback: false,
+      fallbackReason: null,
+    },
+  };
+  for (const p of ["**/api/admin/map-search", "**/api/admin/map-search-kf"]) {
+    await page.route(p, async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify(nodeulSearchBody),
+      });
     });
-  });
+  }
   await page.route("**/api/admin/map-kakao-search", async (route) => {
     await route.fulfill({
       status: 200,

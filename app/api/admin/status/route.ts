@@ -25,6 +25,11 @@ import {
   countShareExtAuthFailsByReason,
   formatShareExtAuthFailSummary,
 } from "./_shareAuthFailMetrics";
+import {
+  computeSearchKfMetrics,
+  emptySearchKfMetrics,
+  type SearchKfStatusMetrics,
+} from "./_searchKfMetrics";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -67,6 +72,8 @@ type AdminStatusBody = {
   recentFailTop3?: FailCodeTopEntry[];
   /** MapLibre timing / fallback / auto-off windows */
   mapGl?: MapGlStatusMetrics;
+  /** Admin Kakao-first search fallback rate (7d) */
+  searchKf?: SearchKfStatusMetrics;
   timings?: Record<string, number>;
   cached?: boolean;
 };
@@ -188,6 +195,27 @@ async function loadMapGlMetrics(
 }
 
 /** Route-side count only — does not change admin_status RPC / DB functions. */
+async function loadSearchKfMetrics(
+  admin: ReturnType<typeof getSupabaseAdmin>,
+): Promise<SearchKfStatusMetrics> {
+  const since7d = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
+  try {
+    const { data } = await admin
+      .from("user_events")
+      .select("event,meta")
+      .eq("event", "admin_map_search")
+      .gte("created_at", since7d)
+      .order("created_at", { ascending: false })
+      .limit(4000);
+    return computeSearchKfMetrics(
+      (data ?? []) as Array<{ event: string; meta: unknown }>,
+    );
+  } catch (e) {
+    console.error("[admin/status] searchKf metrics", e);
+    return emptySearchKfMetrics();
+  }
+}
+
 async function loadShareSaveUsers7d(
   admin: ReturnType<typeof getSupabaseAdmin>,
 ): Promise<number> {
@@ -389,11 +417,15 @@ export async function GET(req: Request) {
     const tShareAuthFail = Date.now();
     const shareExtAuth = await loadShareExtAuthFails7d(admin);
     timings.share_ext_auth_fail_ms = Date.now() - tShareAuthFail;
+    const tSearchKf = Date.now();
+    const searchKf = await loadSearchKfMetrics(admin);
+    timings.search_kf_ms = Date.now() - tSearchKf;
     const withWarn: AdminStatusBody = {
       ...body,
       pipelineWarn,
       recentFailTop3,
       mapGl,
+      searchKf,
       shareSaveUsers7d,
       shareExtAuthFail7dByReason: shareExtAuth.byReason,
       shareExtAuthFail7dSummary: shareExtAuth.summary,

@@ -19,7 +19,7 @@ export const dynamic = "force-dynamic";
 
 const KAKAO_SIZE = 15;
 
-type Body = { q?: unknown; lat?: unknown; lng?: unknown };
+type Body = { q?: unknown; lat?: unknown; lng?: unknown; sort?: unknown };
 
 export async function POST(req: Request) {
   const gate = await requireAdmin(req);
@@ -48,8 +48,12 @@ export async function POST(req: Request) {
   if (Number.isFinite(lat) && Number.isFinite(lng)) {
     url.searchParams.set("x", String(lng));
     url.searchParams.set("y", String(lat));
-    // "가게 + 지역" / landmarks rank by relevance; plain names by distance (same as the old fill).
-    url.searchParams.set("sort", preferAccuracySort(q) ? "accuracy" : "distance");
+    // Optional sort override (audit oracle); else landmark/multi-token → accuracy.
+    const sortOverride = body.sort === "accuracy" || body.sort === "distance" ? body.sort : null;
+    url.searchParams.set(
+      "sort",
+      sortOverride ?? (preferAccuracySort(q) ? "accuracy" : "distance"),
+    );
   }
 
   const t0 = Date.now();

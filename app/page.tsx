@@ -178,6 +178,12 @@ type AdminStatusPayload = {
       autoOffDeviceCount: number;
     };
   };
+  /** Kakao-first search fallback rate (7d) */
+  searchKf?: {
+    total7d: number;
+    fallback7d: number;
+    fallbackRate7d: number | null;
+  };
 };
 
 function formatAdminHoursAgo(iso: string | null): string {
@@ -312,12 +318,10 @@ import {
 } from "@/lib/adminMapCategory";
 import {
   RESULT_LIMIT as ADMIN_SEARCH_RESULT_LIMIT,
-  KAKAO_KEYWORD_TIMEOUT_MS as ADMIN_KAKAO_KEYWORD_TIMEOUT_MS,
   areaLevel as adminSearchAreaLevel,
   clearRecentSearches as clearAdminRecentSearches,
   hitToMapPoiTap as adminSearchHitToTap,
   pushRecentSearch as pushAdminRecentSearch,
-  rankMergedHits,
   RESULT_PIN_LABEL_TOP as ADMIN_RESULT_PIN_LABEL_TOP,
   ADDRESS_PIN_TIMEOUT_MS as ADMIN_ADDRESS_PIN_TIMEOUT_MS,
   addressRowsToGeocode as adminAddressRowsToGeocode,
@@ -327,9 +331,7 @@ import {
   searchEventMeta as adminSearchEventMeta,
   toSearchRow as adminSearchHitToRow,
   type AdminSearchRow,
-  type KakaoKeywordHit,
-  type MapKakaoSearchApiResponse,
-  type MapSearchApiResponse,
+  type MapSearchKfApiResponse,
   type OurHit,
 } from "@/lib/adminMapSearch";
 import { planSearchCamera, researchOnIdle } from "@/lib/adminMapSearchView";
@@ -2074,6 +2076,12 @@ function HomePageContent() {
   const [mapSearchResults, setMapSearchResults] = useState<MapSearchPlaceResult[]>([]);
   const mapSearchResultsRef = useRef<MapSearchPlaceResult[]>([]);
   mapSearchResultsRef.current = mapSearchResults;
+  /** Results sheet scrollTop — restore after result→card→back. */
+  const mapSearchListScrollRef = useRef(0);
+  /** True while a place card was opened from the admin search results list. */
+  const restoreSearchListAfterCardRef = useRef(false);
+  /** Snapshot of list rows while a card is open (state alone can race on close). */
+  const mapSearchRestoreRowsRef = useRef<MapSearchPlaceResult[]>([]);
   const [mapSearchLabel, setMapSearchLabel] = useState("");
   const [isMapSearchSheetOpen, setIsMapSearchSheetOpen] = useState(false);
   /** Admin MapLibre category chip behind the current results (null = name search). */
@@ -12958,14 +12966,19 @@ function HomePageContent() {
     void _ignoredSavedId;
     void _ignoredFeed;
     void _ignoredRef;
-    // Close results sheet so the place card + pin are not covered.
-    setIsMapSearchSheetOpen(false);
+    // Keep search sheet open in state; hide via !selectedPlace so back restores list+scroll.
+    const fromAdminResults = isExpandedMapLibre(expandedMapRef.current);
+    if (fromAdminResults && mapSearchResultsRef.current.length > 0) {
+      restoreSearchListAfterCardRef.current = true;
+      mapSearchRestoreRowsRef.current = mapSearchResultsRef.current.map((r) => ({ ...r }));
+      const listEl = document.querySelector<HTMLElement>(".mapSearchResultsSheetList");
+      if (listEl) mapSearchListScrollRef.current = listEl.scrollTop;
+    }
     setSelectedPlace({
       ...kakaoPlace,
       _feedPosts: getRelatedPostsForPlaceSheet(feedPostsRef.current, expandedRef),
       _placeRef: expandedRef,
     });
-    const fromAdminResults = isExpandedMapLibre(expandedMapRef.current);
     if (fromAdminResults) clearSearchResultPins();
     const py = parseFloat(String(place.y ?? ""));
     const px = parseFloat(String(place.x ?? ""));
@@ -13008,7 +13021,10 @@ function HomePageContent() {
       _mapDetailLoading: true,
     };
     const ref = placeRefFromKakaoPlace(base);
-    setIsMapSearchSheetOpen(false);
+    // From search: keep isMapSearchSheetOpen; sheet hides while selectedPlace is set.
+    if (!opts?.searchResult && !restoreSearchListAfterCardRef.current) {
+      setIsMapSearchSheetOpen(false);
+    }
     setSelectedPlace({
       ...base,
       _feedPosts: getRelatedPostsForPlaceSheet(feedPostsRef.current, ref),
@@ -13142,71 +13158,41 @@ function HomePageContent() {
     return Number.isFinite(lat) && Number.isFinite(lng) ? { lat, lng } : null;
   }, []);
 
-  /** Admin MapLibre: our data (DB + 도로명주소) around `center`. */
-  const fetchAdminOurSearch = useCallback(
+  /** Admin MapLibre: Kakao-first unified search (single endpoint). */
+  const fetchAdminKfSearch = useCallback(
     async (
       q: string,
       limit: number,
       center: { lat: number; lng: number } | null,
       signal?: AbortSignal,
-    ): Promise<MapSearchApiResponse | null> => {
+    ): Promise<MapSearchKfApiResponse | null> => {
       try {
         const {
           data: { session },
         } = await supabase.auth.getSession();
         if (!session?.access_token) return null;
-        const res = await fetch("/api/admin/map-search", {
+        const my = myLocationLatLngRef.current;
+        const res = await fetch("/api/admin/map-search-kf", {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
             Authorization: `Bearer ${session.access_token}`,
           },
-          body: JSON.stringify({ q, lat: center?.lat ?? null, lng: center?.lng ?? null, limit }),
+          body: JSON.stringify({
+            q,
+            lat: center?.lat ?? null,
+            lng: center?.lng ?? null,
+            myLat: my?.lat ?? null,
+            myLng: my?.lng ?? null,
+            limit,
+          }),
           signal,
         });
         if (!res.ok) return null;
-        const data = (await res.json()) as MapSearchApiResponse;
+        const data = (await res.json()) as MapSearchKfApiResponse;
         return Array.isArray(data.hits) ? data : null;
       } catch {
         return null;
-      }
-    },
-    [],
-  );
-
-  /**
-   * Kakao keyword half of a name search (live, display only). Resolves null when it fails or
-   * is not back by `deadline` (performance.now() ms) — the search then shows ours only.
-   */
-  const fetchAdminKakaoSearch = useCallback(
-    async (
-      q: string,
-      center: { lat: number; lng: number } | null,
-      deadline: number,
-    ): Promise<{ hits: KakaoKeywordHit[]; serverMs: number } | null> => {
-      const ac = new AbortController();
-      const timer = window.setTimeout(() => ac.abort(), Math.max(0, deadline - performance.now()));
-      try {
-        const {
-          data: { session },
-        } = await supabase.auth.getSession();
-        if (!session?.access_token) return null;
-        const res = await fetch("/api/admin/map-kakao-search", {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${session.access_token}`,
-          },
-          body: JSON.stringify({ q, lat: center?.lat ?? null, lng: center?.lng ?? null }),
-          signal: ac.signal,
-        });
-        if (!res.ok) return null;
-        const data = (await res.json()) as MapKakaoSearchApiResponse;
-        return { hits: Array.isArray(data.hits) ? data.hits : [], serverMs: data.diag?.ms ?? 0 };
-      } catch {
-        return null;
-      } finally {
-        window.clearTimeout(timer);
       }
     },
     [],
@@ -13257,20 +13243,15 @@ function HomePageContent() {
     [],
   );
 
-  /** Autocomplete: ours + Kakao keyword in parallel, ranked together (Kakao capped at 800ms). */
+  /** Autocomplete: same Kakao-first endpoint as Enter search. */
   const fetchAdminMergedHits = useCallback(
     async (q: string, limit: number, signal?: AbortSignal): Promise<OurHit[] | null> => {
       const center = expandedMapCenterLatLng();
-      const kakaoP = fetchAdminKakaoSearch(q, center, performance.now() + ADMIN_KAKAO_KEYWORD_TIMEOUT_MS);
-      const ours = await fetchAdminOurSearch(q, limit, center, signal);
-      const kakao = await kakaoP;
+      const data = await fetchAdminKfSearch(q, limit, center, signal);
       if (signal?.aborted) return null;
-      if (!ours && !kakao) return null;
-      const origin =
-        ours?.diag.anchor ?? resultDistanceOrigin(myLocationLatLngRef.current, center);
-      return rankMergedHits(ours?.hits ?? [], kakao?.hits ?? [], q, origin, limit);
+      return data?.hits ?? null;
     },
-    [expandedMapCenterLatLng, fetchAdminKakaoSearch, fetchAdminOurSearch],
+    [expandedMapCenterLatLng, fetchAdminKfSearch],
   );
 
   /** Our hit → D-1 card (places) / map move (동·구·시) / geocode then card (도로명주소). */
@@ -13280,6 +13261,14 @@ function HomePageContent() {
         expandedMapSearchInputRef.current?.blur();
       } catch {
         /* noop */
+      }
+      if (mapSearchResultsRef.current.length > 0) {
+        restoreSearchListAfterCardRef.current = true;
+        mapSearchRestoreRowsRef.current = mapSearchResultsRef.current.map((r) => ({ ...r }));
+        const listEl = mapExpandedRef.current
+          ?.closest('[aria-label="전체 지도"]')
+          ?.querySelector<HTMLElement>(".mapSearchResultsSheetList");
+        if (listEl) mapSearchListScrollRef.current = listEl.scrollTop;
       }
       // Picking a result: other result pins go; the new card's focus pin replaces the old one.
       clearSearchResultPins();
@@ -13329,7 +13318,7 @@ function HomePageContent() {
         const addrReqId = ++mapPoiRequestRef.current;
         devLog("[PindMap:expandedMap] open address card", source);
         expandedCardCameraRef.current = { lat: aLat, lng: aLng, level: 2 };
-        setIsMapSearchSheetOpen(false);
+        // Keep sheet state; hidden while selectedPlace is set (back restores list).
         setSelectedPlace({
           ...addrPlace,
           _feedPosts: getRelatedPostsForPlaceSheet(feedPostsRef.current, addrRef),
@@ -13418,12 +13407,11 @@ function HomePageContent() {
   openAdminSearchRowRef.current = openAdminSearchRow;
 
   /**
-   * Admin MapLibre Enter search: ours first; Kakao keyword only when ours are
-   * few (same place = name + 50m kept once). Kakao rows are display-only.
+   * Admin MapLibre Enter search: Kakao-first via /api/admin/map-search-kf
+   * (PinMap badge + our-only append; legacy rank only when Kakao fails).
    */
   const runAdminMergedSearch = useCallback(
     async (trimmed: string) => {
-      // A new search replaces the previous one: its pins (incl. the address house) and card go.
       setSelectedPlace(null);
       clearAdminSearchMapPins();
       categoryRequestRef.current += 1;
@@ -13441,117 +13429,106 @@ function HomePageContent() {
       lastSearchCenterRef.current = center;
       lastSearchLevelRef.current = expandedMapRef.current?.getLevel?.() ?? null;
       setMapSearchCenter(center);
-      // Loading sheet right away; rows fill in as each half lands.
-      // Keep the typed query so the user can edit / re-search; only × clears it.
       setMapSearchResults([]);
+      mapSearchRestoreRowsRef.current = [];
+      restoreSearchListAfterCardRef.current = false;
       setMapSearchLabel(trimmed);
       setMapSearchLoading(true);
       setIsMapSearchSheetOpen(true);
+      mapSearchListScrollRef.current = 0;
 
-      const timing = { oursMs: 0, dbMs: null as number | null, kakaoMs: null as number | null, kakaoServerMs: null as number | null, firstRenderMs: 0, finalRenderMs: 0, kakaoUsed: false };
-      const kakaoP = fetchAdminKakaoSearch(trimmed, center, t0 + ADMIN_KAKAO_KEYWORD_TIMEOUT_MS).then((k) => {
-        timing.kakaoMs = Math.round(performance.now() - t0);
-        timing.kakaoServerMs = k?.serverMs ?? null;
-        return k;
-      });
-      let kakaoArrived: Awaited<typeof kakaoP> | undefined;
-      void kakaoP.then((k) => {
-        kakaoArrived = k;
-      });
-      const ours = await fetchAdminOurSearch(trimmed, ADMIN_SEARCH_RESULT_LIMIT, center);
-      timing.oursMs = Math.round(performance.now() - t0);
-      timing.dbMs = ours?.diag.dbMs ?? null;
+      const data = await fetchAdminKfSearch(trimmed, ADMIN_SEARCH_RESULT_LIMIT, center);
       if (reqId !== adminSearchRequestRef.current) return;
-      const origin = ours?.diag.anchor ?? resultDistanceOrigin(myLocationLatLngRef.current, center);
-      const oursHits = ours?.hits ?? [];
-      // Address rows come from ours only, so the ones to pin are known before Kakao lands.
-      let addressPoints = new Map<string, { lat: number; lng: number }>();
-      const addressP = fetchAdminAddressPoints(
-        adminAddressRowsToGeocode(
-          rankMergedHits(oursHits, [], trimmed, origin, ADMIN_SEARCH_RESULT_LIMIT).map(adminSearchHitToRow),
-        ),
+      const origin = data?.diag.anchor ?? resultDistanceOrigin(myLocationLatLngRef.current, center);
+      const hits = data?.hits ?? [];
+      let rows = hits.map(adminSearchHitToRow);
+      // Address rows need live geocode for pins (same as before).
+      const addressPoints = await fetchAdminAddressPoints(
+        adminAddressRowsToGeocode(rows),
         performance.now() + ADMIN_ADDRESS_PIN_TIMEOUT_MS,
-      ).then((points) => {
-        addressPoints = points;
+      );
+      if (reqId !== adminSearchRequestRef.current) return;
+      rows = rows.map((row) => {
+        const p = addressPoints.get(row.id);
+        return p ? { ...row, y: String(p.lat), x: String(p.lng) } : row;
       });
-
-      const show = (kakaoHits: KakaoKeywordHit[]) => {
-        const ranked = rankMergedHits(oursHits, kakaoHits, trimmed, origin, ADMIN_SEARCH_RESULT_LIMIT);
-        const rows = ranked.map((hit) => {
-          const row = adminSearchHitToRow(hit);
-          const p = addressPoints.get(row.id);
-          return p ? { ...row, y: String(p.lat), x: String(p.lng) } : row;
-        });
-        clearSearchResultPins();
-        const pinned = rows.filter((p) => Number.isFinite(parseFloat(String(p.y ?? ""))));
-        addSearchResultPins(pinned, (place) => openAdminSearchRow(place, "marker-admin-search"));
-        setMapSearchResults(rows as MapSearchPlaceResult[]);
-        return { rows, pinned };
-      };
-      const renderedAt = () =>
-        new Promise<number>((resolve) =>
-          requestAnimationFrame(() => resolve(Math.round(performance.now() - t0))),
-        );
-
-      let final: ReturnType<typeof show>;
-      if (kakaoArrived === undefined && oursHits.length > 0) {
-        // Ours first; Kakao (≤800ms) slots in — our rows keep their relative order.
-        show([]);
-        timing.firstRenderMs = await renderedAt();
-        const [k] = await Promise.all([kakaoP, addressP]);
-        if (reqId !== adminSearchRequestRef.current) return;
-        final = k?.hits.length ? show(k.hits) : show([]);
-      } else {
-        const k = kakaoArrived !== undefined ? kakaoArrived : await kakaoP;
-        await addressP;
-        if (reqId !== adminSearchRequestRef.current) return;
-        final = show(k?.hits ?? []);
-        timing.firstRenderMs = await renderedAt();
-      }
-      timing.kakaoUsed = final.rows.some((r) => !r._pindHit);
+      clearSearchResultPins();
+      const pinned = rows.filter((p) => Number.isFinite(parseFloat(String(p.y ?? ""))));
+      addSearchResultPins(pinned, (place) => openAdminSearchRow(place, "marker-admin-search"));
+      setMapSearchResults(rows as MapSearchPlaceResult[]);
+      mapSearchRestoreRowsRef.current = rows as MapSearchPlaceResult[];
       setMapSearchLoading(false);
-      timing.finalRenderMs = await renderedAt();
+      const renderMs = Math.round(performance.now() - t0);
+      const timing = {
+        oursMs: data?.diag.dbMs ?? null,
+        dbMs: data?.diag.dbMs ?? null,
+        kakaoMs: data?.diag.kakaoMs ?? null,
+        kakaoCalls: data?.diag.kakaoCalls ?? 0,
+        firstRenderMs: renderMs,
+        finalRenderMs: renderMs,
+        fallback: !!data?.diag.fallback,
+        fallbackReason: data?.diag.fallbackReason ?? null,
+      };
       (window as unknown as { __PINDMAP_SEARCH_TIMING__?: typeof timing }).__PINDMAP_SEARCH_TIMING__ = timing;
       track("admin_map_search", {
-        ...adminSearchEventMeta(trimmed, final.rows.length, final.rows.length ? "ok" : ours ? "empty" : "failed"),
-        ours_ms: timing.oursMs,
+        ...adminSearchEventMeta(
+          trimmed,
+          rows.length,
+          rows.length ? "ok" : data ? "empty" : "failed",
+        ),
         db_ms: timing.dbMs,
         kakao_ms: timing.kakaoMs,
+        kakao_calls: timing.kakaoCalls,
         render_ms: timing.finalRenderMs,
-        kakao_used: timing.kakaoUsed ? 1 : 0,
+        fallback: timing.fallback ? 1 : 0,
+        fallback_reason: timing.fallbackReason,
       });
-      if (!final.rows.length) {
+      if (!rows.length) {
         setIsMapSearchSheetOpen(false);
         showToast("검색 결과가 없어요", "info");
         pendingSearchCenterSyncRef.current = false;
         return;
       }
-      prefetchTilesForSearchResults(final.pinned, 3);
-      // Camera: fit the nearby results (≤10) around the search point; fly to #1 only when none
-      // are nearby. Tapping a result is what moves to it.
+      prefetchTilesForSearchResults(pinned, 3);
       const gl = getExpandedMapLibreAdapter(expandedMapRef.current);
       const plan = planSearchCamera(
-        final.pinned.map((p) => ({ lat: parseFloat(String(p.y)), lng: parseFloat(String(p.x)) })),
+        pinned.map((p) => ({ lat: parseFloat(String(p.y)), lng: parseFloat(String(p.x)) })),
         origin,
       );
-      // Only the sheet on screen now shapes the view; a closed card's inset must not linger.
       const sheetInset = visibleSheetInset(
         mapExpandedRef.current?.getBoundingClientRect() ?? null,
         mapExpandedRef.current?.closest('[aria-label="전체 지도"]')
           ?.querySelector<HTMLElement>(".mapSearchResultsSheet")
           ?.getBoundingClientRect() ?? null,
       );
-      const one = plan.kind === "fit" && plan.points.length === 1 ? plan.points[0]! : plan.kind === "goto" ? plan.point : null;
+      const one =
+        plan.kind === "fit" && plan.points.length === 1
+          ? plan.points[0]!
+          : plan.kind === "goto"
+            ? plan.point
+            : null;
       if (gl && plan.kind === "fit" && plan.points.length > 1) {
         gl.fitSearchResults(plan.points, sheetInset);
       } else if (gl && one) {
-        gl.goToSearchResult(one.lat, one.lng, 3, { paddingBottom: sheetInset > 0 ? sheetInset + 20 : 0 });
+        gl.goToSearchResult(one.lat, one.lng, 3, {
+          paddingBottom: sheetInset > 0 ? sheetInset + 20 : 0,
+        });
       } else {
         pendingSearchCenterSyncRef.current = false;
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [addSearchResultPins, clearSearchResultPins, clearAdminSearchMapPins, expandedMapCenterLatLng, fetchAdminAddressPoints, fetchAdminKakaoSearch, fetchAdminOurSearch, openAdminSearchRow, rememberAdminSearch, showToast],
+    [
+      addSearchResultPins,
+      clearSearchResultPins,
+      clearAdminSearchMapPins,
+      expandedMapCenterLatLng,
+      fetchAdminAddressPoints,
+      fetchAdminKfSearch,
+      openAdminSearchRow,
+      rememberAdminSearch,
+      showToast,
+    ],
   );
 
   /**
@@ -16783,8 +16760,29 @@ function HomePageContent() {
             setDirectionsSheetExpanded(false);
             return;
           }
+          const willRestore =
+            restoreSearchListAfterCardRef.current && mapSearchRestoreRowsRef.current.length > 0;
           setSelectedPlace(null);
           setSelectedMapPlace(null);
+          if (willRestore) {
+            // Sheet remounts via !selectedPlace; re-apply pins + scroll.
+            restoreSearchListAfterCardRef.current = false;
+            clearFocusPlaceMarker();
+            const snap = mapSearchRestoreRowsRef.current;
+            setMapSearchResults(snap);
+            clearSearchResultPins();
+            addSearchResultPins(snap as AdminSearchRow[], (place) =>
+              openAdminSearchRowRef.current(place, "marker-admin-search"),
+            );
+            setIsMapSearchSheetOpen(true);
+            window.requestAnimationFrame(() => {
+              window.requestAnimationFrame(() => {
+                const listEl = document.querySelector<HTMLElement>(".mapSearchResultsSheetList");
+                if (listEl) listEl.scrollTop = mapSearchListScrollRef.current;
+              });
+            });
+            return;
+          }
           clearAdminSearchMapPins();
         }}
         onToggleSave={() => {
@@ -20001,9 +19999,11 @@ function HomePageContent() {
                           !directionsSheetExpanded
                         ) &&
                         renderPlaceCard()}
-                      {isMapSearchSheetOpen && (mapSearchResults.length > 0 || mapSearchLoading) && (
+                      {isMapSearchSheetOpen &&
+                        !selectedPlace &&
+                        (mapSearchResults.length > 0 || mapSearchLoading) && (
                         <MapSearchResultsSheet
-                          open={isMapSearchSheetOpen}
+                          open={isMapSearchSheetOpen && !selectedPlace}
                           queryLabel={mapSearchLabel}
                           results={mapSearchResults}
                           loading={mapSearchLoading}
@@ -20028,6 +20028,15 @@ function HomePageContent() {
                               }
                             : {})}
                           onSelect={(place) => {
+                            // Snapshot list before card so close can restore sheet + scroll.
+                            if (mapSearchResultsRef.current.length > 0) {
+                              restoreSearchListAfterCardRef.current = true;
+                              mapSearchRestoreRowsRef.current = mapSearchResultsRef.current.map((r) => ({
+                                ...r,
+                              }));
+                              const listEl = document.querySelector<HTMLElement>(".mapSearchResultsSheetList");
+                              if (listEl) mapSearchListScrollRef.current = listEl.scrollTop;
+                            }
                             // Focus pin + card + padded camera (see openExpandedSearchPlaceCard)
                             if ((place as AdminSearchRow)._pindHit) {
                               openAdminSearchRow(place, "sheet-list-tap");
@@ -20954,6 +20963,13 @@ function HomePageContent() {
                                         {row(
                                           "MapLibre 7d fallback",
                                           `${mg?.last7d.fallbackCount ?? 0}건 · ${fmtTop(mg?.last7d.fallbackTop3)}`,
+                                          false,
+                                        )}
+                                        {row(
+                                          "검색 카카오대체 7d",
+                                          adminStatus.searchKf?.fallbackRate7d == null
+                                            ? "검색 없음"
+                                            : `${adminStatus.searchKf.fallbackRate7d}% (${adminStatus.searchKf.fallback7d}/${adminStatus.searchKf.total7d})`,
                                           false,
                                         )}
                                         {row(

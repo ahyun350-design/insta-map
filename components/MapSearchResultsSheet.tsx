@@ -11,6 +11,8 @@ export type MapSearchPlaceResult = {
   address_name?: string;
   y?: string | number;
   x?: string | number;
+  /** PinMap saver count for list badge. */
+  pinSaveCount?: number | null;
 };
 
 type Props = {
@@ -247,6 +249,11 @@ export function MapSearchResultsSheet({
                   <p className="mapSearchResultsSheetItemName">{place.place_name}</p>
                   {address ? <p className="mapSearchResultsSheetItemAddress">{address}</p> : null}
                   {categoryPath && <p className="mapSearchResultsSheetItemCategory">{categoryPath}</p>}
+                  {typeof place.pinSaveCount === "number" && place.pinSaveCount > 0 ? (
+                    <p className="mapSearchResultsSheetItemBadge" data-testid="map-search-pin-saves">
+                      핀맵 {place.pinSaveCount}명 저장
+                    </p>
+                  ) : null}
                 </div>
                 {distanceLabel && <span className="mapSearchResultsSheetItemDistance">{distanceLabel}</span>}
               </button>

@@ -1,0 +1,519 @@
+/**
+ * Admin MapLibre search — Kakao-first + PinMap enrichment.
+ * Live Kakao keyword per request (≤2 pages, 1.5s); never stored/cached.
+ * On Kakao fail/timeout/quota → legacy rankMergedHits; empty Kakao success may still
+ * append ≤5 our token-complete hits (no old-engine similarity fill).
+ */
+import { NextResponse } from "next/server";
+import fs from "node:fs";
+import path from "node:path";
+import { getSupabaseAdmin } from "@/lib/supabaseAdmin";
+import { requireAdmin } from "@/lib/adminRouteGate";
+import {
+  QUERY_MAX_LEN,
+  RPC_CANDIDATES,
+  RESULT_LIMIT,
+  chainAliasQuery,
+  collapseSamePlaces,
+  kakaoAddressDocToHit,
+  kakaoDocToHit,
+  looksLikeAddressQuery,
+  nameQueryForRpc,
+  parseRegionNameQuery,
+  rankMergedHits,
+  rerankPlaceHits,
+  unionPlaceHits,
+  type KakaoKeywordHit,
+  type MapSearchKfApiResponse,
+  type OurAddressHit,
+  type OurHit,
+  type OurPlaceHit,
+  type OurSource,
+} from "@/lib/adminMapSearch";
+import {
+  KAKAO_KF_MAX_CALLS,
+  KAKAO_KF_PAGE_SIZE,
+  KAKAO_KF_TIMEOUT_MS,
+  classifyKakaoFailure,
+  fallbackRankedHits,
+  mergeKakaoFirst,
+  resolveSearchBias,
+} from "@/lib/adminMapSearchKf";
+import type { SavedPlaceLite } from "@/lib/mapPlaceMatch";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
+const JUSO_TIMEOUT_MS = 2500;
+const JUSO_COUNT = 5;
+const KAKAO_ADDR_TIMEOUT_MS = 2500;
+const KAKAO_ADDR_COUNT = 5;
+const SOURCES: readonly OurSource[] = ["sangga", "tour", "landmark", "station", "dong", "gu", "si"];
+
+type Body = {
+  q?: unknown;
+  lat?: unknown;
+  lng?: unknown;
+  myLat?: unknown;
+  myLng?: unknown;
+  limit?: unknown;
+};
+
+type RpcRow = {
+  id: string;
+  name: string;
+  branch: string | null;
+  category: string | null;
+  address: string | null;
+  floor: string | null;
+  lat: number;
+  lng: number;
+  dist_m: number | null;
+  score: number;
+  source: string;
+};
+
+type StationLines = { lines: string[]; colour: string | null };
+let stationLinesCache: Map<number, StationLines> | null = null;
+
+function stationLines(): Map<number, StationLines> {
+  if (stationLinesCache) return stationLinesCache;
+  const out = new Map<number, StationLines>();
+  try {
+    const file = path.join(process.cwd(), "public", "map", "korea-station-labels.geojson");
+    const data = JSON.parse(fs.readFileSync(file, "utf8")) as {
+      features?: Array<{ properties?: { refs?: unknown; colour?: unknown } }>;
+    };
+    (data.features ?? []).forEach((f, i) => {
+      const refs = Array.isArray(f.properties?.refs) ? f.properties!.refs.map(String) : [];
+      const colour = typeof f.properties?.colour === "string" ? f.properties.colour : null;
+      out.set(i, { lines: refs, colour });
+    });
+  } catch {
+    /* cosmetic */
+  }
+  stationLinesCache = out;
+  return out;
+}
+
+function toPlaceHit(r: RpcRow): OurPlaceHit | null {
+  const source = SOURCES.find((s) => s === r.source);
+  if (!source || !Number.isFinite(r.lat) || !Number.isFinite(r.lng)) return null;
+  const hit: OurPlaceHit = {
+    kind: "place",
+    id: r.id,
+    source,
+    name: r.name,
+    branch: r.branch || null,
+    category: r.category || null,
+    address: r.address || null,
+    floor: r.floor || null,
+    lat: r.lat,
+    lng: r.lng,
+    distM: Number.isFinite(r.dist_m) ? Math.round(r.dist_m as number) : null,
+    score: Math.round(r.score * 10) / 10,
+  };
+  if (source === "station") {
+    const idx = Number(r.id.split(":")[1]);
+    const line = stationLines().get(idx);
+    if (line) {
+      hit.lines = line.lines;
+      hit.lineColour = line.colour;
+    }
+  }
+  return hit;
+}
+
+function jusoKeyword(q: string): string {
+  return q
+    .replace(/[%=><[\]]/g, " ")
+    .replace(/\b(OR|SELECT|INSERT|DELETE|UPDATE|CREATE|DROP|EXEC|UNION|FETCH|DECLARE|TRUNCATE)\b/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+async function jusoSearch(q: string): Promise<{ hits: OurAddressHit[]; error: string | null }> {
+  const key = process.env.JUSO_API_KEY?.trim();
+  if (!key) return { hits: [], error: "no_key" };
+  const keyword = jusoKeyword(q);
+  if (keyword.length < 2) return { hits: [], error: null };
+  const url = new URL("https://business.juso.go.kr/addrlink/addrLinkApi.do");
+  url.searchParams.set("confmKey", key);
+  url.searchParams.set("currentPage", "1");
+  url.searchParams.set("countPerPage", String(JUSO_COUNT));
+  url.searchParams.set("keyword", keyword);
+  url.searchParams.set("resultType", "json");
+  try {
+    const res = await fetch(url.toString(), { cache: "no-store", signal: AbortSignal.timeout(JUSO_TIMEOUT_MS) });
+    if (!res.ok) return { hits: [], error: `http_${res.status}` };
+    const data = (await res.json()) as {
+      results?: {
+        common?: { errorCode?: string };
+        juso?: Array<{ roadAddrPart1?: string; jibunAddr?: string; bdNm?: string; bdMgtSn?: string }> | null;
+      };
+    };
+    const code = data.results?.common?.errorCode ?? "";
+    if (code !== "0") return { hits: [], error: `juso_${code || "unknown"}` };
+    const hits = (data.results?.juso ?? [])
+      .filter((j) => j.roadAddrPart1)
+      .map((j, i) => ({
+        kind: "address" as const,
+        id: `juso:${j.bdMgtSn || i}`,
+        roadAddr: j.roadAddrPart1!,
+        jibunAddr: j.jibunAddr || null,
+        buildingName: j.bdNm || null,
+      }));
+    return { hits, error: null };
+  } catch {
+    return { hits: [], error: "fetch_failed" };
+  }
+}
+
+async function kakaoAddressSearch(q: string): Promise<{ hits: OurAddressHit[]; error: string | null }> {
+  const restKey = process.env.KAKAO_REST_API_KEY?.trim();
+  if (!restKey) return { hits: [], error: "no_key" };
+  const keyword = q.trim();
+  if (keyword.length < 2) return { hits: [], error: null };
+  const url = new URL("https://dapi.kakao.com/v2/local/search/address.json");
+  url.searchParams.set("query", keyword);
+  url.searchParams.set("size", String(KAKAO_ADDR_COUNT));
+  try {
+    const res = await fetch(url.toString(), {
+      headers: { Authorization: `KakaoAK ${restKey}` },
+      cache: "no-store",
+      signal: AbortSignal.timeout(KAKAO_ADDR_TIMEOUT_MS),
+    });
+    if (!res.ok) return { hits: [], error: `http_${res.status}` };
+    const data = (await res.json()) as {
+      documents?: Array<{
+        address_name?: string;
+        address?: { address_name?: string } | null;
+        road_address?: { address_name?: string; building_name?: string } | null;
+        x?: string;
+        y?: string;
+      }>;
+    };
+    const hits = (data.documents ?? [])
+      .map((d, i) => kakaoAddressDocToHit(d, i))
+      .filter((h): h is OurAddressHit => h != null);
+    return { hits, error: null };
+  } catch {
+    return { hits: [], error: "fetch_failed" };
+  }
+}
+
+async function catalogAnchor(
+  admin: ReturnType<typeof getSupabaseAdmin>,
+  tok: string,
+  center: { lat: number; lng: number } | null,
+  includeTour = false,
+): Promise<{ lat: number; lng: number } | null> {
+  const sources = includeTour
+    ? (["station", "dong", "gu", "si", "tour", "landmark"] as const)
+    : (["station", "dong", "gu", "si"] as const);
+  const { data, error } = await admin
+    .from("map_search_catalog")
+    .select("name_norm, lat, lng, source")
+    .in("source", [...sources])
+    .like("name_norm", `${tok}%`)
+    .limit(20);
+  if (error || !data?.length) return null;
+  const rows = (data as Array<{ name_norm: string; lat: number; lng: number; source: string }>).filter(
+    (r) =>
+      r.name_norm.length <= tok.length + 2 ||
+      (includeTour && (r.source === "tour" || r.source === "landmark")),
+  );
+  if (!rows.length) return null;
+  const near = (r: { lat: number; lng: number }) =>
+    center ? Math.abs(r.lat - center.lat) + Math.abs(r.lng - center.lng) : 0;
+  const adminSrc = (s: string) => (s === "dong" || s === "gu" || s === "si" || s === "station" ? 0 : 1);
+  rows.sort(
+    (a, b) =>
+      Number(b.name_norm === tok) - Number(a.name_norm === tok) ||
+      Number(b.name_norm === `${tok}동`) - Number(a.name_norm === `${tok}동`) ||
+      adminSrc(a.source) - adminSrc(b.source) ||
+      near(a) - near(b),
+  );
+  const top = rows[0];
+  return top && Number.isFinite(top.lat) && Number.isFinite(top.lng) ? { lat: top.lat, lng: top.lng } : null;
+}
+
+async function areaAnchor(
+  admin: ReturnType<typeof getSupabaseAdmin>,
+  q: string,
+  center: { lat: number; lng: number } | null,
+): Promise<{ lat: number; lng: number } | null> {
+  const parsed = parseRegionNameQuery(q);
+  const words = q.split(" ");
+  const knownRegions = parsed.regionTokens.length > 0;
+  const candidates = knownRegions
+    ? parsed.regionTokens
+    : words.length >= 2
+      ? [words[words.length - 1]!]
+      : [];
+  if (!candidates.length) return null;
+  for (let i = candidates.length - 1; i >= 0; i--) {
+    let tok = candidates[i]!.toLowerCase().replace(/[\s·.,'"\-_/()]+/g, "");
+    if (/역$/.test(tok) && tok.length > 2) tok = tok.slice(0, -1);
+    if (tok.length < 2 || /[%_\\]/.test(tok)) continue;
+    // Catalog only — Kakao HTTP budget is reserved for keyword pages (≤2).
+    const fromCatalog = await catalogAnchor(admin, tok, center, knownRegions);
+    if (fromCatalog) return fromCatalog;
+  }
+  return null;
+}
+
+async function fetchOurPlaces(
+  admin: ReturnType<typeof getSupabaseAdmin>,
+  q: string,
+  rpcCenter: { lat: number; lng: number } | null,
+): Promise<{ places: OurPlaceHit[]; dbMs: number; dbError: string | null }> {
+  const rpc = (p_q: string) => {
+    const start = Date.now();
+    return admin
+      .rpc("search_map_admin", {
+        p_q,
+        p_lat: rpcCenter ? rpcCenter.lat : null,
+        p_lng: rpcCenter ? rpcCenter.lng : null,
+        p_limit: RPC_CANDIDATES,
+      })
+      .then((r) => ({ ...r, ms: Date.now() - start }));
+  };
+  const nameQ = nameQueryForRpc(q) ?? q;
+  const aliasQ = chainAliasQuery(nameQ);
+  const [db, dbAlias] = await Promise.all([
+    rpc(nameQ),
+    aliasQ ? rpc(aliasQ) : Promise.resolve(null),
+  ]);
+  const toHits = (r: { data: unknown; error: unknown } | null) =>
+    !r || r.error
+      ? []
+      : ((r.data ?? []) as RpcRow[]).map(toPlaceHit).filter((h): h is OurPlaceHit => h != null);
+  const places = collapseSamePlaces(rerankPlaceHits(unionPlaceHits(toHits(db), toHits(dbAlias)), q));
+  return {
+    places,
+    dbMs: Math.max(db.ms, dbAlias?.ms ?? 0),
+    dbError: db.error ? "rpc_failed" : null,
+  };
+}
+
+type KakaoPage = {
+  hits: KakaoKeywordHit[];
+  isEnd: boolean;
+  error: string | null;
+  ms: number;
+};
+
+async function kakaoKeywordPage(
+  q: string,
+  bias: { lat: number; lng: number } | null,
+  page: number,
+  signal: AbortSignal,
+): Promise<KakaoPage> {
+  const key = process.env.KAKAO_REST_API_KEY?.trim();
+  if (!key) return { hits: [], isEnd: true, error: "no_key", ms: 0 };
+  const url = new URL("https://dapi.kakao.com/v2/local/search/keyword.json");
+  url.searchParams.set("query", q);
+  url.searchParams.set("size", String(KAKAO_KF_PAGE_SIZE));
+  url.searchParams.set("page", String(page));
+  url.searchParams.set("sort", "accuracy");
+  if (bias && Number.isFinite(bias.lat) && Number.isFinite(bias.lng)) {
+    url.searchParams.set("x", String(bias.lng));
+    url.searchParams.set("y", String(bias.lat));
+  }
+  const t0 = Date.now();
+  try {
+    const res = await fetch(url.toString(), {
+      headers: { Authorization: `KakaoAK ${key}` },
+      cache: "no-store",
+      signal,
+    });
+    const ms = Date.now() - t0;
+    if (!res.ok) return { hits: [], isEnd: true, error: `http_${res.status}`, ms };
+    const data = (await res.json()) as {
+      documents?: Parameters<typeof kakaoDocToHit>[0][];
+      meta?: { is_end?: boolean };
+    };
+    const hits = (data.documents ?? []).map(kakaoDocToHit).filter((h): h is KakaoKeywordHit => h != null);
+    const isEnd = data.meta?.is_end ?? hits.length < KAKAO_KF_PAGE_SIZE;
+    return { hits, isEnd, error: null, ms };
+  } catch (e) {
+    const ms = Date.now() - t0;
+    const timedOut = e instanceof Error && (e.name === "TimeoutError" || e.name === "AbortError");
+    return { hits: [], isEnd: true, error: timedOut ? "timeout" : "fetch_failed", ms };
+  }
+}
+
+/** Up to 2 keyword pages within one shared deadline. */
+async function kakaoKeywordSearch(
+  q: string,
+  bias: { lat: number; lng: number } | null,
+): Promise<{ hits: KakaoKeywordHit[]; calls: number; error: string | null; ms: number; timedOut: boolean }> {
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), KAKAO_KF_TIMEOUT_MS);
+  const t0 = Date.now();
+  try {
+    const page1 = await kakaoKeywordPage(q, bias, 1, ac.signal);
+    let hits = page1.hits;
+    let calls = 1;
+    let error = page1.error;
+    if (!error && !page1.isEnd && page1.hits.length >= KAKAO_KF_PAGE_SIZE && calls < KAKAO_KF_MAX_CALLS) {
+      const page2 = await kakaoKeywordPage(q, bias, 2, ac.signal);
+      calls += 1;
+      if (!page2.error) hits = [...hits, ...page2.hits];
+      else if (!hits.length) error = page2.error;
+    }
+    const ms = Date.now() - t0;
+    const timedOut = error === "timeout" || ms >= KAKAO_KF_TIMEOUT_MS;
+    return { hits, calls, error, ms, timedOut };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function fetchSavedNear(
+  admin: ReturnType<typeof getSupabaseAdmin>,
+  points: Array<{ lat: number; lng: number }>,
+): Promise<SavedPlaceLite[]> {
+  if (!points.length) return [];
+  let minLat = Infinity;
+  let maxLat = -Infinity;
+  let minLng = Infinity;
+  let maxLng = -Infinity;
+  for (const p of points) {
+    minLat = Math.min(minLat, p.lat);
+    maxLat = Math.max(maxLat, p.lat);
+    minLng = Math.min(minLng, p.lng);
+    maxLng = Math.max(maxLng, p.lng);
+  }
+  const pad = 100 / 111320;
+  const lngPad = 100 / (111320 * Math.cos((((minLat + maxLat) / 2) * Math.PI) / 180));
+  const { data, error } = await admin
+    .from("places")
+    .select("user_id,name,lat,lng")
+    .gte("lat", minLat - pad)
+    .lte("lat", maxLat + pad)
+    .gte("lng", minLng - lngPad)
+    .lte("lng", maxLng + lngPad)
+    .limit(800);
+  if (error || !data) return [];
+  return data as SavedPlaceLite[];
+}
+
+function json(payload: MapSearchKfApiResponse) {
+  return NextResponse.json(payload, { headers: { "Cache-Control": "no-store" } });
+}
+
+export async function POST(req: Request) {
+  const gate = await requireAdmin(req);
+  if (!gate.ok) {
+    return NextResponse.json({ error: gate.error }, { status: gate.status });
+  }
+  let body: Body;
+  try {
+    body = (await req.json()) as Body;
+  } catch {
+    return NextResponse.json({ error: "bad_json" }, { status: 400 });
+  }
+  const q = typeof body.q === "string" ? body.q.replace(/\s+/g, " ").trim().slice(0, QUERY_MAX_LEN) : "";
+  const lat = Number(body.lat);
+  const lng = Number(body.lng);
+  const myLat = Number(body.myLat);
+  const myLng = Number(body.myLng);
+  const limit = Math.max(1, Math.min(30, Number(body.limit) || RESULT_LIMIT));
+  if (q.length < 2) {
+    return NextResponse.json({ error: "bad_input" }, { status: 400 });
+  }
+
+  const t0 = Date.now();
+  const admin = getSupabaseAdmin();
+  const mapCenter = Number.isFinite(lat) && Number.isFinite(lng) ? { lat, lng } : null;
+  const myLocation = Number.isFinite(myLat) && Number.isFinite(myLng) ? { lat: myLat, lng: myLng } : null;
+  const bias = resolveSearchBias(mapCenter, myLocation);
+  const biasPoint = bias.source === "none" ? null : { lat: bias.lat, lng: bias.lng };
+
+  // —— Address path: same as /map-search (juso → Kakao address, our places) ——
+  if (looksLikeAddressQuery(q)) {
+    const anchor = await areaAnchor(admin, q, mapCenter);
+    const rpcCenter = anchor ?? biasPoint ?? mapCenter;
+    const jusoStart = Date.now();
+    const [ours, juso] = await Promise.all([
+      fetchOurPlaces(admin, q, rpcCenter),
+      jusoSearch(q).then((r) => ({ ...r, ms: Date.now() - jusoStart })),
+    ]);
+    let addresses = juso.hits;
+    let jusoError = juso.error;
+    if (addresses.length === 0) {
+      const kakao = await kakaoAddressSearch(q);
+      addresses = kakao.hits;
+      if (kakao.error) jusoError = jusoError ? `${jusoError}|kakao_${kakao.error}` : `kakao_${kakao.error}`;
+    }
+    // Same ranking as legacy /map-search client merge (exact address alone when matched).
+    const hits = rankMergedHits([...addresses, ...ours.places], [], q, anchor ?? biasPoint, limit);
+    return json({
+      hits,
+      diag: {
+        ms: Date.now() - t0,
+        dbMs: ours.dbMs,
+        kakaoMs: null,
+        kakaoCalls: 0,
+        dbError: ours.dbError,
+        kakaoError: jusoError,
+        fallback: false,
+        fallbackReason: null,
+        anchor,
+      },
+    });
+  }
+
+  // —— Keyword: Kakao + our DB in parallel ——
+  const anchorP = areaAnchor(admin, q, mapCenter);
+  const kakaoP = kakaoKeywordSearch(q, biasPoint);
+
+  // Start our places after we know anchor (needed for region distance); overlap with Kakao.
+  const anchor = await anchorP;
+  const rpcCenter = anchor ?? biasPoint ?? mapCenter;
+  const [kakao, ours] = await Promise.all([kakaoP, fetchOurPlaces(admin, q, rpcCenter)]);
+
+  const failReason = classifyKakaoFailure(kakao.error, kakao.timedOut || kakao.ms > KAKAO_KF_TIMEOUT_MS);
+  if (failReason) {
+    const origin = anchor ?? biasPoint;
+    const hits = fallbackRankedHits(ours.places, q, origin, limit);
+    return json({
+      hits,
+      diag: {
+        ms: Date.now() - t0,
+        dbMs: ours.dbMs,
+        kakaoMs: kakao.ms,
+        kakaoCalls: kakao.calls,
+        dbError: ours.dbError,
+        kakaoError: kakao.error,
+        fallback: true,
+        fallbackReason: failReason,
+        anchor,
+      },
+    });
+  }
+
+  const points = [
+    ...kakao.hits.map((h) => ({ lat: h.lat, lng: h.lng })),
+    ...ours.places.map((h) => ({ lat: h.lat, lng: h.lng })),
+  ];
+  const saved = await fetchSavedNear(admin, points);
+  const hits = mergeKakaoFirst(kakao.hits, ours.places, q, saved, limit);
+
+  return json({
+    hits,
+    diag: {
+      ms: Date.now() - t0,
+      dbMs: ours.dbMs,
+      kakaoMs: kakao.ms,
+      kakaoCalls: kakao.calls,
+      dbError: ours.dbError,
+      kakaoError: null,
+      fallback: false,
+      fallbackReason: null,
+      anchor,
+    },
+  });
+}
