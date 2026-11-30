@@ -18,10 +18,12 @@ import {
   looksLikeJibunAddress,
   looksLikeAddressQuery,
   nameMatchTier,
+  parseRegionNameQuery,
   placeDisplayName,
   rankMergedHits,
   rankQueries,
   searchRowPoiCategory,
+  tokenCoverageTier,
   type KakaoKeywordHit,
   type OurHit,
   mergeOursWithKakao,
@@ -433,4 +435,58 @@ test("recent searches: newest first, unique, max 10, clear", () => {
   assert.equal(list.filter((s) => s === "q5").length, 1);
   clearRecentSearches(storage);
   assert.deepEqual(readRecentSearches(storage), []);
+});
+
+test("region tokens: 대부도·성수·협재·해운대·초당 recognized; name tokens kept", () => {
+  assert.deepEqual(parseRegionNameQuery("대부도 석화구이 소머리국밥"), {
+    regionTokens: ["대부도"],
+    nameTokens: ["석화구이", "소머리국밥"],
+  });
+  assert.deepEqual(parseRegionNameQuery("성수 카페 어니언"), {
+    regionTokens: ["성수"],
+    nameTokens: ["카페", "어니언"],
+  });
+  assert.deepEqual(parseRegionNameQuery("제주 협재 카페"), {
+    regionTokens: ["제주", "협재"],
+    nameTokens: ["카페"],
+  });
+  assert.deepEqual(parseRegionNameQuery("부산 해운대 돼지국밥"), {
+    regionTokens: ["부산", "해운대"],
+    nameTokens: ["돼지국밥"],
+  });
+  assert.deepEqual(parseRegionNameQuery("강릉 초당 순두부"), {
+    regionTokens: ["강릉", "초당"],
+    nameTokens: ["순두부"],
+  });
+  // Single-token / no region: unchanged as name.
+  assert.deepEqual(parseRegionNameQuery("스타벅스"), { regionTokens: [], nameTokens: ["스타벅스"] });
+  assert.deepEqual(parseRegionNameQuery("이디야 강남"), { regionTokens: ["강남"], nameTokens: ["이디야"] });
+});
+
+test("token coverage: all name tokens beat partial; 1-char prefix ignored", () => {
+  assert.equal(tokenCoverageTier(["석화구이", "소머리국밥"], "대부도 석화구이 소머리국밥"), 2);
+  assert.equal(tokenCoverageTier(["석화구이", "소머리국밥"], "대림소머리국밥"), 1);
+  assert.equal(tokenCoverageTier(["석화구이", "소머리국밥"], "카페어니언"), 0);
+  // Prefix tier must not promote a 1-char query key ("대" → 대림…).
+  assert.equal(nameMatchTier(["대"], ["대림소머리국밥"]), 3);
+  assert.equal(nameMatchTier(["대부"], ["대부도석화구이"]), 2);
+});
+
+test("merge: region query prefers in-region + all-token name over far 대○소머리국밥", () => {
+  const DAEBUDO = { lat: 37.239, lng: 126.585 };
+  const local = kakao("local", "석화구이 소머리국밥", 37.24, 126.59);
+  local.address = "경기 안산시 단원구 대부황금로";
+  local.category = "음식점 > 한식";
+  const seoul = kakao("seoul", "대림소머리국밥", 37.49, 126.9);
+  seoul.address = "서울 영등포구 대림동";
+  const paju = kakao("paju", "대감소머리국밥", 37.76, 126.78);
+  paju.address = "경기 파주시";
+  const out = rankMergedHits([], [seoul, paju, local], "대부도 석화구이 소머리국밥", DAEBUDO);
+  assert.equal(out[0]!.kind, "kakao");
+  assert.equal((out[0] as KakaoKeywordHit).id, "local");
+  // Regional hits exist → far 대○소머리국밥 shops are dropped.
+  assert.deepEqual(
+    out.filter((h) => h.kind === "kakao").map((h) => (h as KakaoKeywordHit).id),
+    ["local"],
+  );
 });

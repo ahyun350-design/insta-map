@@ -509,29 +509,107 @@ const matchKey = canonicalPlaceName;
 export type NameTier = 1 | 2 | 3;
 
 /**
- * 1 = exact name, 2 = name starts with the query, 3 = anything else (similar).
+ * Well-known place / neighbourhood tokens (no 시·구·동 suffix) used as region in
+ * "지역 + 이름" queries. Kept small — catalog / Kakao resolve the coordinates.
+ */
+const WELL_KNOWN_REGION_TOKENS = new Set([
+  "강남", "성수", "홍대", "부산", "서울", "연남", "합정", "망원", "이태원", "한남",
+  "을지로", "명동", "잠실", "여의도", "종로", "용산", "대구", "인천", "광주", "대전",
+  "울산", "제주", "서면", "해운대", "전포", "건대", "신촌", "이대", "압구정", "청담",
+  "삼성", "역삼", "선릉", "가로수길", "북촌", "서촌", "익선", "강릉", "여수", "속초",
+  "경주", "전주", "대부도", "협재", "초당", "성수동", "연남동", "망원동", "서교동",
+  "제주도", "가평", "양양", "남양주", "파주", "안산", "수원", "성남", "분당", "판교",
+]);
+
+/** Admin / tourist region token (시·구·동·읍·면·리·섬·관광지 nicknames). */
+export function isRegionToken(tok: string): boolean {
+  const t = tok.trim();
+  if (t.length < 2) return false;
+  if (WELL_KNOWN_REGION_TOKENS.has(t)) return true;
+  // 행정구역 접미 (로·길은 도로명이라 제외). "대부도" 등 …도 섬·광역도.
+  if (/[시구군동읍면리]$/.test(t)) return true;
+  if (/도$/.test(t) && t.length >= 3) return true;
+  return false;
+}
+
+/**
+ * Split "대부도 석화구이 소머리국밥" → region [대부도] + name [석화구이, 소머리국밥].
+ * Single-token queries stay as name only (동·구 alone still search the catalog as a name).
+ */
+export function parseRegionNameQuery(query: string): { regionTokens: string[]; nameTokens: string[] } {
+  const words = query.trim().replace(/\s+/g, " ").split(" ").filter(Boolean);
+  if (words.length < 2) return { regionTokens: [], nameTokens: words };
+  const regionTokens = words.filter(isRegionToken);
+  const nameTokens = words.filter((w) => !isRegionToken(w));
+  if (!regionTokens.length || !nameTokens.length) {
+    return { regionTokens: [], nameTokens: words };
+  }
+  return { regionTokens, nameTokens };
+}
+
+/** Name-only query for RPC when region tokens were peeled off; null when unchanged. */
+export function nameQueryForRpc(query: string): string | null {
+  const { nameTokens, regionTokens } = parseRegionNameQuery(query);
+  if (!regionTokens.length) return null;
+  const nameQ = nameTokens.join(" ").trim();
+  return nameQ && nameQ !== query.trim() ? nameQ : null;
+}
+
+/**
+ * How many of the name tokens appear in the haystack (name / category / address).
+ * 2 = all, 1 = some, 0 = none. Tokens shorter than 2 chars are ignored.
+ */
+export function tokenCoverageTier(nameTokens: string[], haystack: string): 0 | 1 | 2 {
+  const toks = nameTokens.map((t) => matchKey(t)).filter((t) => t.length >= 2);
+  if (!toks.length) return 0;
+  const hay = matchKey(haystack);
+  if (!hay) return 0;
+  let hit = 0;
+  for (const t of toks) {
+    if (hay.includes(t)) hit += 1;
+  }
+  if (hit === toks.length) return 2;
+  if (hit > 0) return 1;
+  return 0;
+}
+
+/** Hits within this of the region anchor count as "in region" (nationwide only if none). */
+export const REGION_NEAR_M = 25_000;
+
+/**
+ * 1 = exact name, 2 = name starts with the query (≥2 chars), 3 = anything else (similar).
  * `names`: the place's own name(s); `queries`: the query (+ its chain alias / name part).
+ * One-character prefixes ("대" → 대림…) never get tier 2.
  */
 export function nameMatchTier(queries: string[], names: string[]): NameTier {
   const qs = queries.map(matchKey).filter((q) => q.length > 0);
   const ns = names.map(matchKey).filter((n) => n.length > 0);
   if (ns.some((n) => qs.includes(n))) return 1;
-  if (ns.some((n) => qs.some((q) => n.startsWith(q)))) return 2;
+  // Prefix needs ≥2 characters — a single syllable is too weak (대→대림·대감·대옥…).
+  if (ns.some((n) => qs.some((q) => q.length >= 2 && n.startsWith(q)))) return 2;
   return 3;
 }
 
-/** Query forms a name may match: the query, its chain alias, and the name part before an area word. */
+/** Query forms a name may match: the query, its chain alias, and name tokens without region. */
 export function rankQueries(query: string): string[] {
   const q = query.trim();
   const out = [q];
   const alias = chainAliasQuery(q);
   if (alias) out.push(alias);
-  const words = q.split(/\s+/);
-  if (words.length >= 2) {
-    const head = words.slice(0, -1).join(" ");
-    out.push(head);
-    const headAlias = chainAliasQuery(head);
-    if (headAlias) out.push(headAlias);
+  const { nameTokens, regionTokens } = parseRegionNameQuery(q);
+  if (regionTokens.length && nameTokens.length) {
+    const nameQ = nameTokens.join(" ");
+    out.push(nameQ);
+    const nameAlias = chainAliasQuery(nameQ);
+    if (nameAlias) out.push(nameAlias);
+  } else {
+    const words = q.split(/\s+/);
+    if (words.length >= 2) {
+      const head = words.slice(0, -1).join(" ");
+      out.push(head);
+      const headAlias = chainAliasQuery(head);
+      if (headAlias) out.push(headAlias);
+    }
   }
   return out;
 }
@@ -543,11 +621,32 @@ function hitNames(hit: OurPlaceHit | KakaoKeywordHit): string[] {
   return [hit.name, head];
 }
 
+function hitHaystack(h: OurPlaceHit | KakaoKeywordHit): string {
+  if (h.kind === "place") {
+    return [placeDisplayName(h), h.category ?? "", h.address ?? ""].join(" ");
+  }
+  return [h.name, h.category ?? "", h.address ?? ""].join(" ");
+}
+
+function hitInRegion(
+  h: OurPlaceHit | KakaoKeywordHit,
+  origin: { lat: number; lng: number } | null,
+  regionTokens: string[],
+): boolean {
+  const addr = (h.kind === "place" ? h.address : h.address) ?? "";
+  if (regionTokens.some((t) => t.length >= 2 && addr.includes(t))) return true;
+  if (!origin) return false;
+  return distanceMeters(origin.lat, origin.lng, h.lat, h.lng) <= REGION_NEAR_M;
+}
+
 /**
  * Our hits + Kakao keyword hits → one list. 도로명주소 rows lead; places are ranked by name
  * tier (exact > prefix > similar), then our 관광·랜드마크·역·지역 rows before shops (same-name
  * shops never outrank the place itself), then distance from `origin`. A Kakao hit that is the
  * same place as one of ours is dropped — ours win.
+ *
+ * Region queries ("대부도 석화구이 …"): all name tokens in name/업종 beat partial; in-region
+ * hits win; nationwide only when nothing is near the region anchor.
  */
 export function rankMergedHits(
   ours: OurHit[],
@@ -571,17 +670,23 @@ export function rankMergedHits(
             (p.source === "sangga" ? DEDUPE_RADIUS_M : SAME_PLACE_RADIUS_M),
       ),
   );
+  const { regionTokens, nameTokens } = parseRegionNameQuery(query);
   const qs = rankQueries(query);
   const stationQuery = /역$/.test(query.replace(/\s+/g, ""));
-  const ranked = [...places, ...kakaoOnly]
+  const regionAware = regionTokens.length > 0 && nameTokens.length > 0;
+  let ranked = [...places, ...kakaoOnly]
     .map((h, i) => {
       const byName = nameMatchTier(qs, hitNames(h));
       // search_map_admin scores exact names (and chain stores like "컴포즈커피홍대 서교점") 300.
       const tier: NameTier = h.kind === "place" && h.score >= EXACT_SCORE_MIN ? 1 : byName;
+      const cover = regionAware ? tokenCoverageTier(nameTokens, hitHaystack(h)) : 0;
+      const near = regionAware && hitInRegion(h, origin, regionTokens) ? 0 : 1;
       return {
         h,
         i,
         tier,
+        cover: regionAware ? -cover : 0, // higher coverage first (sort ascending → negate)
+        near: regionAware ? near : 0,
         // "…역" queries: the station first; then our 관광·랜드마크·지역; then shops.
         catalog:
           h.kind === "place" && h.source !== "sangga"
@@ -592,7 +697,20 @@ export function rankMergedHits(
         d: origin ? distanceMeters(origin.lat, origin.lng, h.lat, h.lng) : (h.kind === "place" ? h.distM ?? Infinity : Infinity),
       };
     })
-    .sort((a, b) => a.tier - b.tier || a.catalog - b.catalog || a.d - b.d || a.i - b.i);
+    .sort(
+      (a, b) =>
+        a.near - b.near ||
+        a.cover - b.cover ||
+        a.tier - b.tier ||
+        a.catalog - b.catalog ||
+        a.d - b.d ||
+        a.i - b.i,
+    );
+  // Region query with at least one in-region hit → drop nationwide fillers.
+  if (regionAware) {
+    const local = ranked.filter((x) => x.near === 0);
+    if (local.length) ranked = local;
+  }
   // Same tier: a station named like a 관광·랜드마크 goes right after it unless the query ends in 역.
   if (!stationQuery) {
     for (let i = 0; i < ranked.length; i++) {
