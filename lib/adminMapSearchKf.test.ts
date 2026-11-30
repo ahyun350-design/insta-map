@@ -12,9 +12,11 @@ import {
   mergeKakaoFirst,
   pickExactNearOrigin,
   queryTokens,
+  reorderKakaoByBranchAnchor,
   resolveSearchBias,
   suggestFamousTypoCorrection,
 } from "@/lib/adminMapSearchKf";
+import { parseRegionNameQuery, peelBranchPointToken } from "@/lib/adminMapSearch";
 
 const place = (over: Partial<OurPlaceHit> & { id: string; name: string }): OurPlaceHit => ({
   kind: "place",
@@ -229,6 +231,33 @@ test("mergeKakaoFirst: exact our-only row becomes #1 when Kakao has no twin", ()
   assert.equal(out[0]?.kind, "place");
   assert.equal((out[0] as OurPlaceHit).id, "mega");
   assert.equal((out[1] as KakaoKeywordHit).id, "wrong");
+});
+
+test("peelBranchPointToken / parseRegionNameQuery: …점 → region anchor", () => {
+  assert.equal(peelBranchPointToken("강남역점"), "강남역");
+  assert.equal(peelBranchPointToken("성수점"), "성수");
+  assert.equal(peelBranchPointToken("홍대입구역점"), "홍대입구역");
+  assert.equal(peelBranchPointToken("명동점"), "명동");
+  assert.equal(peelBranchPointToken("본점"), null);
+  assert.deepEqual(parseRegionNameQuery("스타벅스 강남역점"), {
+    regionTokens: ["강남역"],
+    nameTokens: ["스타벅스"],
+  });
+  assert.deepEqual(parseRegionNameQuery("메가커피 성수역점"), {
+    regionTokens: ["성수역"],
+    nameTokens: ["메가커피"],
+  });
+});
+
+test("reorderKakaoByBranchAnchor: nearer to anchor first; exact name wins", () => {
+  const anchor = { lat: 37.4979, lng: 127.0276 }; // 강남역
+  const far = kakao({ id: "far", name: "스타벅스 홍대점", lat: 37.556, lng: 126.924 });
+  const near = kakao({ id: "near", name: "스타벅스 강남점", lat: 37.498, lng: 127.028 });
+  const exact = kakao({ id: "exact", name: "스타벅스 강남역점", lat: 37.55, lng: 127.05 });
+  const out = reorderKakaoByBranchAnchor([far, exact, near], "스타벅스 강남역점", anchor);
+  assert.equal(out[0]?.id, "exact");
+  assert.equal(out[1]?.id, "near");
+  assert.equal(out[2]?.id, "far");
 });
 
 test("suggestFamousTypoCorrection: edit-distance 1 for chain / landmark only", () => {

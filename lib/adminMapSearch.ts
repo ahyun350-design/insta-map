@@ -552,6 +552,8 @@ export function isRegionToken(tok: string): boolean {
   const t = tok.trim();
   if (t.length < 2) return false;
   if (WELL_KNOWN_REGION_TOKENS.has(t)) return true;
+  // 역명 (강남역·홍대입구역) — branch queries peel "강남역점" → this.
+  if (/역$/.test(t) && t.length >= 3) return true;
   // 행정구역 접미 (로·길은 도로명이라 제외). "대부도" 등 …도 섬·광역도.
   if (/[시구군동읍면리]$/.test(t)) return true;
   if (/도$/.test(t) && t.length >= 3) return true;
@@ -559,14 +561,38 @@ export function isRegionToken(tok: string): boolean {
 }
 
 /**
+ * "강남역점" / "성수점" / "홍대입구역점" → region·station base without trailing 점.
+ * Skips 본점·지점. Null when not a branch-point token.
+ */
+export function peelBranchPointToken(tok: string): string | null {
+  const t = tok.trim();
+  if (t.length < 3 || !t.endsWith("점")) return null;
+  if (t === "본점" || t === "지점") return null;
+  const base = t.slice(0, -1);
+  if (base.length < 2) return null;
+  if (isRegionToken(base)) return base;
+  // Nickname without 동/역 suffix still counts when well-known after peel (성수점→성수).
+  const noStation = /역$/.test(base) && base.length > 2 ? base.slice(0, -1) : base;
+  if (isRegionToken(noStation)) return base;
+  return null;
+}
+
+/**
  * Split "대부도 석화구이 소머리국밥" → region [대부도] + name [석화구이, 소머리국밥].
+ * "스타벅스 강남역점" → region [강남역] + name [스타벅스] (점 peeled).
  * Single-token queries stay as name only (동·구 alone still search the catalog as a name).
  */
 export function parseRegionNameQuery(query: string): { regionTokens: string[]; nameTokens: string[] } {
   const words = query.trim().replace(/\s+/g, " ").split(" ").filter(Boolean);
   if (words.length < 2) return { regionTokens: [], nameTokens: words };
-  const regionTokens = words.filter(isRegionToken);
-  const nameTokens = words.filter((w) => !isRegionToken(w));
+  const regionTokens: string[] = [];
+  const nameTokens: string[] = [];
+  for (const w of words) {
+    const peeled = peelBranchPointToken(w);
+    if (peeled) regionTokens.push(peeled);
+    else if (isRegionToken(w)) regionTokens.push(w);
+    else nameTokens.push(w);
+  }
   if (!regionTokens.length || !nameTokens.length) {
     return { regionTokens: [], nameTokens: words };
   }

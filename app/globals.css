@@ -2680,6 +2680,9 @@ select:focus-visible {
 }
 
 .mapSearchResultsSheetTitle {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
   margin: 0;
   font-size: 15px;
   font-weight: 600;
@@ -2691,6 +2694,20 @@ select:focus-visible {
 
 .mapSearchResultsSheetQuery {
   font-weight: 600;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mapSearchResultsSheetCount {
+  flex-shrink: 0;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.mapSearchResultsSheetCountNum {
+  white-space: nowrap;
 }
 
 .mapSearchResultsSheetTypoTip {

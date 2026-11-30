@@ -197,8 +197,16 @@ export function MapSearchResultsSheet({
         onPointerCancel={onHandlePointerUp}
       >
         <h2 className="mapSearchResultsSheetTitle">
-          <span className="mapSearchResultsSheetQuery">{queryLabel}</span>{" "}
-          {loading && results.length === 0 ? "검색 중…" : `검색 결과 ${results.length}개`}
+          <span className="mapSearchResultsSheetQuery">{queryLabel}</span>
+          <span className="mapSearchResultsSheetCount">
+            {loading && results.length === 0 ? (
+              "검색 중…"
+            ) : (
+              <>
+                검색 결과 <span className="mapSearchResultsSheetCountNum">{results.length}개</span>
+              </>
+            )}
+          </span>
         </h2>
         {onSortModeChange && sortMode && !sortHidden ? (
           <div

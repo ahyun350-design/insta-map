@@ -11,6 +11,8 @@ import {
   chainAliasQuery,
   chainAwareNamesMatch,
   nameQueryForRpc,
+  parseRegionNameQuery,
+  peelBranchPointToken,
   placeDisplayName,
   rankMergedHits,
   type KakaoKeywordHit,
@@ -395,6 +397,38 @@ export function pickExactNearOrigin(
 }
 
 /**
+ * Chain + branch-point / region query: reorder Kakao hits by distance to the
+ * region·station anchor. Exact full-name match (normalized) wins #1.
+ */
+export function reorderKakaoByBranchAnchor(
+  kakao: KakaoKeywordHit[],
+  query: string,
+  anchor: { lat: number; lng: number } | null,
+): KakaoKeywordHit[] {
+  if (!kakao.length || !anchor || !Number.isFinite(anchor.lat) || !Number.isFinite(anchor.lng)) {
+    return kakao;
+  }
+  const { regionTokens, nameTokens } = parseRegionNameQuery(query);
+  if (!regionTokens.length || !nameTokens.length) return kakao;
+  // Only for "…점" branch-point queries — do not reshuffle plain "이디야 강남".
+  const hasBranchPoint = query
+    .trim()
+    .split(/\s+/)
+    .some((w) => peelBranchPointToken(w) != null);
+  if (!hasBranchPoint) return kakao;
+
+  const qCanon = canonicalPlaceName(query.trim());
+  const scored = kakao.map((k, i) => ({
+    k,
+    i,
+    exact: qCanon.length > 0 && canonicalPlaceName(k.name) === qCanon,
+    d: distanceMeters(anchor.lat, anchor.lng, k.lat, k.lng),
+  }));
+  scored.sort((a, b) => Number(b.exact) - Number(a.exact) || a.d - b.d || a.i - b.i);
+  return scored.map((x) => x.k);
+}
+
+/**
  * Force exact DB match to #1. If Kakao already has the same place, promote that Kakao
  * row (no duplicate). Otherwise insert our row ahead of Kakao.
  */
@@ -432,8 +466,9 @@ export function mergeKakaoFirst(
   limit: number = RESULT_LIMIT,
   origin: { lat: number; lng: number } | null = null,
 ): OurHit[] {
+  const byAnchor = reorderKakaoByBranchAnchor(kakao, query, origin);
   const exact = pickExactNearOrigin(ours, query, origin, saved);
-  const { kakao: orderedKakao, pinnedOur } = pinExactDbFirst(kakao, exact);
+  const { kakao: orderedKakao, pinnedOur } = pinExactDbFirst(byAnchor, exact);
   const enriched = enrichKakaoWithPinmap(orderedKakao, ours, saved);
   const extras = appendOurOnlyHits(enriched, ours, query, PINMAP_APPEND_MAX).filter(
     (p) =>

@@ -16,7 +16,7 @@ import {
   type MapSearchApiResponse,
   type MapSearchKfApiResponse,
 } from "../lib/adminMapSearch";
-import { CENTER, QUERIES, judge } from "./d2-search-cases.mjs";
+import { BRANCH_POINT_QUERIES, CENTER, QUERIES, judge } from "./d2-search-cases.mjs";
 
 const ROOT = process.cwd();
 const BASE = (process.env.BASE_URL || "http://127.0.0.1:3000").replace(/\/$/, "");
@@ -36,12 +36,14 @@ const norm = (s: string) => s.toLowerCase().replace(/[\s()[\]·.,'"\-_/]/g, "");
 const distM = (a: { lat: number; lng: number }, b: { lat: number; lng: number }) =>
   111320 * Math.hypot(a.lat - b.lat, (a.lng - b.lng) * Math.cos((a.lat * Math.PI) / 180));
 
-const cases: Case[] = QUERIES.map((t: { q: string; type: string }) => ({
+const toCase = (t: { q: string; type: string }, center = CENTER): Case => ({
   q: t.q,
   type: t.type,
-  center: CENTER,
+  center,
   judgeTop: (top: Top | null) => judge(t, top),
-}));
+});
+const cases: Case[] = QUERIES.map((t: { q: string; type: string }) => toCase(t));
+const branchCases: Case[] = BRANCH_POINT_QUERIES.map((t: { q: string; type: string }) => toCase(t));
 const localFile = path.join(ROOT, "e2e/artifacts/search-merge/local-shops.json");
 if (fs.existsSync(localFile)) {
   for (const s of JSON.parse(fs.readFileSync(localFile, "utf8")) as Array<{
@@ -87,10 +89,9 @@ const topOf = (row: ReturnType<typeof toSearchRow> | undefined): Top | null =>
       }
     : null;
 
-const rows: Array<Record<string, unknown>> = [];
-for (const c of cases) {
+type Row = Record<string, unknown>;
+const measureOne = async (c: Case): Promise<Row> => {
   const body = { q: c.q, lat: c.center.lat, lng: c.center.lng, limit: 15 };
-  // before: legacy ours + optional Kakao fill
   const oursB = await post<MapSearchApiResponse>("/api/admin/map-search", body);
   let beforeMs = oursB.ms;
   let beforeRows = (oursB.data?.hits ?? []).map(toSearchRow);
@@ -99,12 +100,11 @@ for (const c of cases) {
     beforeMs += k.ms;
     beforeRows = mergeOursWithKakao(beforeRows, (k.data?.hits ?? []).map(toSearchRow)) as typeof beforeRows;
   }
-  // after: unified kf
   const kf = await post<MapSearchKfApiResponse>("/api/admin/map-search-kf", body);
   const afterRows = (kf.data?.hits ?? []).map(toSearchRow);
   const beforeTop = topOf(beforeRows[0]);
   const afterTop = topOf(afterRows[0]);
-  rows.push({
+  return {
     q: c.q,
     type: c.type,
     beforeOk: c.judgeTop(beforeTop),
@@ -115,30 +115,44 @@ for (const c of cases) {
     afterMs: Math.round(kf.ms),
     fallback: kf.data?.diag?.fallback ?? false,
     kakaoCalls: kf.data?.diag?.kakaoCalls ?? 0,
-  });
-}
+  };
+};
 
-const avg = (k: string, list = rows) =>
+const avg = (k: string, list: Row[]) =>
   Math.round(list.reduce((s, r) => s + Number(r[k] ?? 0), 0) / Math.max(1, list.length));
-const summary = {
-  n: rows.length,
-  beforeCorrect: rows.filter((r) => r.beforeOk).length,
-  afterCorrect: rows.filter((r) => r.afterOk).length,
-  beforeAvgMs: avg("beforeMs"),
-  afterAvgMs: avg("afterMs"),
+const summarize = (list: Row[]) => ({
+  n: list.length,
+  beforeCorrect: list.filter((r) => r.beforeOk).length,
+  afterCorrect: list.filter((r) => r.afterOk).length,
+  beforeAvgMs: avg("beforeMs", list),
+  afterAvgMs: avg("afterMs", list),
   afterP50: (() => {
-    const a = [...rows.map((r) => Number(r.afterMs))].sort((x, y) => x - y);
+    const a = [...list.map((r) => Number(r.afterMs))].sort((x, y) => x - y);
     return a[Math.floor(a.length / 2)] ?? 0;
   })(),
-  fallbackCount: rows.filter((r) => r.fallback).length,
+  fallbackCount: list.filter((r) => r.fallback).length,
+});
+const printRows = (list: Row[]) => {
+  for (const r of list) {
+    console.log(
+      [r.type, r.q, r.beforeOk ? "O" : "X", r.beforeTop ?? "-", `${r.beforeMs}ms`, r.afterOk ? "O" : "X", r.afterTop ?? "-", `${r.afterMs}ms`, r.fallback ? "fb" : "-"].join(
+        "\t",
+      ),
+    );
+  }
 };
+
+const rows: Row[] = [];
+for (const c of cases) rows.push(await measureOne(c));
+const branchRows: Row[] = [];
+for (const c of branchCases) branchRows.push(await measureOne(c));
+
+const summary = summarize(rows);
+const branchSummary = summarize(branchRows);
 fs.mkdirSync(path.dirname(OUT), { recursive: true });
-fs.writeFileSync(OUT, JSON.stringify({ base: BASE, summary, rows }, null, 2));
+fs.writeFileSync(OUT, JSON.stringify({ base: BASE, summary, branchSummary, rows, branchRows }, null, 2));
 console.log(JSON.stringify(summary));
-for (const r of rows) {
-  console.log(
-    [r.type, r.q, r.beforeOk ? "O" : "X", r.beforeTop ?? "-", `${r.beforeMs}ms`, r.afterOk ? "O" : "X", r.afterTop ?? "-", `${r.afterMs}ms`, r.fallback ? "fb" : "-"].join(
-      "\t",
-    ),
-  );
-}
+printRows(rows);
+console.log("--- branch-point ---");
+console.log(JSON.stringify(branchSummary));
+printRows(branchRows);
