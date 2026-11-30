@@ -9266,110 +9266,22 @@ select:focus-visible {
   padding: 1px 0;
 }
 
-/* First-save Instagram share guide */
+/* First-save share guide — reuses .whatsNew* layout; keep-all + tip only */
 .shareGuideRoot {
-  position: fixed;
-  inset: 0;
   z-index: 120000;
-  display: flex;
-  align-items: flex-end;
-  justify-content: center;
-  padding: 20px 16px calc(20px + env(safe-area-inset-bottom, 0px));
-  pointer-events: auto;
 }
 
-.shareGuideBackdrop {
-  position: absolute;
-  inset: 0;
-  border: none;
-  background: rgba(12, 18, 40, 0.45);
-  cursor: pointer;
+.shareGuideTitleKeep,
+.shareGuideBodyKeep {
+  word-break: keep-all;
+  overflow-wrap: break-word;
 }
 
-.shareGuideCard {
-  position: relative;
-  width: min(100%, 390px);
-  border-radius: 22px 22px 18px 18px;
-  background: linear-gradient(165deg, #f7f9ff 0%, #ffffff 42%, #f3f5fb 100%);
-  box-shadow: 0 18px 48px rgba(18, 28, 70, 0.22);
-  padding: 28px 22px 22px;
-  animation: shareGuideIn 280ms ease-out;
-}
-
-@keyframes shareGuideIn {
-  from {
-    opacity: 0;
-    transform: translateY(18px) scale(0.98);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-  }
-}
-
-.shareGuideTitle {
-  margin: 0 0 10px;
-  font-size: 22px;
-  line-height: 1.25;
-  letter-spacing: -0.03em;
-  font-weight: 800;
-  color: #121a3a;
-}
-
-.shareGuideBody {
-  margin: 0 0 22px;
-  font-size: 15px;
-  line-height: 1.45;
-  color: #4a5578;
-}
-
-.shareGuideSteps {
-  list-style: none;
-  margin: 0 0 22px;
-  padding: 14px 10px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 4px;
-  border-radius: 16px;
-  background: rgba(26, 42, 122, 0.04);
-}
-
-.shareGuideStep {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 6px;
-  position: relative;
-  flex: 1;
-}
-
-.shareGuideStepLabel {
-  font-size: 12px;
-  font-weight: 700;
-  color: #1a2a7a;
-}
-
-.shareGuideArrow {
-  position: absolute;
-  right: -10px;
-  top: 12px;
-  font-size: 14px;
-  color: #9aa3c7;
-}
-
-.shareGuideCta {
-  width: 100%;
-  border: none;
-  border-radius: 14px;
-  background: #1a2a7a;
-  color: #fff;
-  font-size: 16px;
-  font-weight: 700;
-  padding: 14px 16px;
-  cursor: pointer;
-}
-
-.shareGuideCta:active {
-  transform: scale(0.98);
+.shareGuideMoreTip {
+  margin: -4px 0 14px;
+  font-size: 13px;
+  line-height: 1.4;
+  color: #6b7390;
+  word-break: keep-all;
+  overflow-wrap: break-word;
 }

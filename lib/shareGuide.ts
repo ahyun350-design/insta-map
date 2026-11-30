@@ -4,6 +4,10 @@ export const SHARE_GUIDE_SEEN_KEY = "pindmap_share_guide_seen";
 /** Set when client runs share / share_fallback extract (non-admins cannot SELECT user_events). */
 export const SHARE_FLOW_USED_KEY = "pindmap_share_flow_used";
 
+/** Extra tip — not in Whats New share_extension body. */
+export const SHARE_GUIDE_MORE_TIP =
+  "핀맵이 안 보이면 목록 끝 '더 보기'에서 켜주세요";
+
 export function shouldShowShareGuide(input: {
   placeCount: number;
   localSeen: boolean;
