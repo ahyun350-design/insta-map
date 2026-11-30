@@ -20,10 +20,12 @@ import {
   looksLikeAddressQuery,
   nameQueryForRpc,
   parseRegionNameQuery,
+  peelBranchPointToken,
   rankMergedHits,
   rerankPlaceHits,
   unionPlaceHits,
   type KakaoKeywordHit,
+  type MapSearchAnchor,
   type MapSearchKfApiResponse,
   type OurAddressHit,
   type OurHit,
@@ -34,10 +36,14 @@ import {
   KAKAO_KF_MAX_CALLS,
   KAKAO_KF_PAGE_SIZE,
   KAKAO_KF_TIMEOUT_MS,
+  STATION_BRANCH_NEAR_M,
   classifyKakaoFailure,
+  countHitsWithinAnchor,
   fallbackRankedHits,
   mergeKakaoFirst,
+  mergeKakaoHitsUnique,
   resolveSearchBias,
+  stripBranchPointSuffixes,
   suggestFamousTypoCorrection,
 } from "@/lib/adminMapSearchKf";
 import type { SavedPlaceLite } from "@/lib/mapPlaceMatch";
@@ -205,12 +211,53 @@ async function kakaoAddressSearch(q: string): Promise<{ hits: OurAddressHit[]; e
   }
 }
 
+type CatalogRow = { name_norm: string; lat: number; lng: number; source: string };
+
+async function stationCatalogAnchor(
+  admin: ReturnType<typeof getSupabaseAdmin>,
+  stationTok: string,
+  center: { lat: number; lng: number } | null,
+): Promise<MapSearchAnchor | null> {
+  const tok = stationTok.toLowerCase().replace(/[\s·.,'"\-_/()]+/g, "");
+  if (tok.length < 2 || /[%_\\]/.test(tok)) return null;
+  // Catalog name_norm is often without 접미 "역" (강남역 → 강남).
+  const bare = /역$/.test(tok) && tok.length > 2 ? tok.slice(0, -1) : tok;
+  const variants = tok === bare ? [tok] : [tok, bare];
+  let best: CatalogRow | null = null;
+  let bestScore = -Infinity;
+  const near = (r: CatalogRow) =>
+    center ? Math.abs(r.lat - center.lat) + Math.abs(r.lng - center.lng) : 0;
+  for (const v of variants) {
+    const { data, error } = await admin
+      .from("map_search_catalog")
+      .select("name_norm, lat, lng, source")
+      .eq("source", "station")
+      .like("name_norm", `${v}%`)
+      .limit(20);
+    if (error || !data?.length) continue;
+    const rows = (data as CatalogRow[]).filter((r) => r.name_norm.length <= v.length + 2);
+    for (const r of rows) {
+      const score =
+        (r.name_norm === tok || r.name_norm === bare ? 1000 : 0) +
+        (r.name_norm === v ? 100 : 0) +
+        (r.name_norm.startsWith(bare) ? 10 : 0) -
+        near(r);
+      if (score > bestScore) {
+        bestScore = score;
+        best = r;
+      }
+    }
+  }
+  if (!best || !Number.isFinite(best.lat) || !Number.isFinite(best.lng)) return null;
+  return { lat: best.lat, lng: best.lng, token: tok, source: "station" };
+}
+
 async function catalogAnchor(
   admin: ReturnType<typeof getSupabaseAdmin>,
   tok: string,
   center: { lat: number; lng: number } | null,
   includeTour = false,
-): Promise<{ lat: number; lng: number } | null> {
+): Promise<MapSearchAnchor | null> {
   const sources = includeTour
     ? (["station", "dong", "gu", "si", "tour", "landmark"] as const)
     : (["station", "dong", "gu", "si"] as const);
@@ -221,15 +268,16 @@ async function catalogAnchor(
     .like("name_norm", `${tok}%`)
     .limit(20);
   if (error || !data?.length) return null;
-  const rows = (data as Array<{ name_norm: string; lat: number; lng: number; source: string }>).filter(
+  const rows = (data as CatalogRow[]).filter(
     (r) =>
       r.name_norm.length <= tok.length + 2 ||
       (includeTour && (r.source === "tour" || r.source === "landmark")),
   );
   if (!rows.length) return null;
-  const near = (r: { lat: number; lng: number }) =>
+  const near = (r: CatalogRow) =>
     center ? Math.abs(r.lat - center.lat) + Math.abs(r.lng - center.lng) : 0;
-  const adminSrc = (s: string) => (s === "dong" || s === "gu" || s === "si" || s === "station" ? 0 : 1);
+  const adminSrc = (s: string) =>
+    s === "station" ? 0 : s === "dong" || s === "gu" || s === "si" ? 1 : 2;
   rows.sort(
     (a, b) =>
       Number(b.name_norm === tok) - Number(a.name_norm === tok) ||
@@ -238,28 +286,35 @@ async function catalogAnchor(
       near(a) - near(b),
   );
   const top = rows[0];
-  return top && Number.isFinite(top.lat) && Number.isFinite(top.lng) ? { lat: top.lat, lng: top.lng } : null;
+  if (!top || !Number.isFinite(top.lat) || !Number.isFinite(top.lng)) return null;
+  return { lat: top.lat, lng: top.lng, token: tok, source: top.source };
 }
 
 async function areaAnchor(
   admin: ReturnType<typeof getSupabaseAdmin>,
   q: string,
   center: { lat: number; lng: number } | null,
-): Promise<{ lat: number; lng: number } | null> {
+): Promise<MapSearchAnchor | null> {
   const parsed = parseRegionNameQuery(q);
   const words = q.split(" ");
   const knownRegions = parsed.regionTokens.length > 0;
   const candidates = knownRegions
     ? parsed.regionTokens
     : words.length >= 2
-      ? [words[words.length - 1]!]
+      ? [words[words.length - 1]!].map((w) => peelBranchPointToken(w) ?? w)
       : [];
   if (!candidates.length) return null;
   for (let i = candidates.length - 1; i >= 0; i--) {
     let tok = candidates[i]!.toLowerCase().replace(/[\s·.,'"\-_/()]+/g, "");
-    if (/역$/.test(tok) && tok.length > 2) tok = tok.slice(0, -1);
     if (tok.length < 2 || /[%_\\]/.test(tok)) continue;
-    // Catalog only — Kakao HTTP budget is reserved for keyword pages (≤2).
+
+    // "…역" / peeled "…역점": station catalog only — never strip 역 into 구·동 (강남→강남구).
+    if (/역$/.test(tok) && tok.length >= 3) {
+      const st = await stationCatalogAnchor(admin, tok, center);
+      if (st) return st;
+      continue;
+    }
+
     const fromCatalog = await catalogAnchor(admin, tok, center, knownRegions);
     if (fromCatalog) return fromCatalog;
   }
@@ -480,13 +535,23 @@ export async function POST(req: Request) {
     });
   }
 
-  // —— Keyword: Kakao + our DB in parallel ——
-  const anchorP = areaAnchor(admin, q, mapCenter);
-  const kakaoP = kakaoKeywordSearch(q, biasPoint, KAKAO_KF_MAX_CALLS);
+  // —— Keyword: Kakao + our DB ——
+  const branchPoint = q
+    .trim()
+    .split(/\s+/)
+    .some((w) => peelBranchPointToken(w) != null);
+  // Reserve 1 Kakao call for branch refill ("…점" → stripped) when <3 within 1km.
+  const firstKakaoBudget = branchPoint ? 1 : KAKAO_KF_MAX_CALLS;
 
-  // Start our places after we know anchor (needed for region distance); overlap with Kakao.
-  const anchor = await anchorP;
-  const rpcCenter = anchor ?? biasPoint ?? mapCenter;
+  const anchorP = areaAnchor(admin, q, mapCenter);
+  // Branch-point: resolve anchor first so Kakao bias / refill use it.
+  const anchor = branchPoint ? await anchorP : null;
+  const kakaoBias =
+    branchPoint && anchor ? { lat: anchor.lat, lng: anchor.lng } : biasPoint;
+  const kakaoP = kakaoKeywordSearch(q, kakaoBias, firstKakaoBudget);
+
+  const anchorResolved = branchPoint ? anchor : await anchorP;
+  const rpcCenter = anchorResolved ?? biasPoint ?? mapCenter;
   const [kakao0, ours] = await Promise.all([kakaoP, fetchOurPlaces(admin, q, rpcCenter)]);
 
   let kakao = kakao0;
@@ -495,7 +560,7 @@ export async function POST(req: Request) {
 
   const failReason = classifyKakaoFailure(kakao.error, kakao.timedOut || kakao.ms > KAKAO_KF_TIMEOUT_MS);
   if (failReason) {
-    const origin = anchor ?? biasPoint;
+    const origin = anchorResolved ?? biasPoint;
     const hits = fallbackRankedHits(ours.places, q, origin, limit);
     return json({
       hits,
@@ -508,7 +573,7 @@ export async function POST(req: Request) {
         kakaoError: kakao.error,
         fallback: true,
         fallbackReason: failReason,
-        anchor,
+        anchor: anchorResolved,
         typoCorrection: null,
       },
     });
@@ -519,7 +584,7 @@ export async function POST(req: Request) {
     const remaining = KAKAO_KF_MAX_CALLS - kakao.calls;
     const suggestion = remaining > 0 ? suggestFamousTypoCorrection(q, ours.places) : null;
     if (suggestion && suggestion !== q) {
-      const retry = await kakaoKeywordSearch(suggestion, biasPoint, remaining);
+      const retry = await kakaoKeywordSearch(suggestion, kakaoBias ?? biasPoint, remaining);
       kakao = {
         hits: retry.hits,
         calls: kakao.calls + retry.calls,
@@ -534,13 +599,41 @@ export async function POST(req: Request) {
     }
   }
 
+  // Branch "…점": if <3 Kakao hits within 1km of anchor, one refill without 점
+  // (e.g. 스타벅스 강남역점 → 스타벅스 강남역). Keeps total Kakao calls ≤ 2.
+  if (branchPoint && anchorResolved && kakao.hits.length > 0) {
+    const nearN = countHitsWithinAnchor(kakao.hits, anchorResolved, STATION_BRANCH_NEAR_M);
+    const remaining = KAKAO_KF_MAX_CALLS - kakao.calls;
+    const stripped = stripBranchPointSuffixes(q);
+    if (nearN < 3 && remaining > 0 && stripped && stripped !== q) {
+      const refillBias = { lat: anchorResolved.lat, lng: anchorResolved.lng };
+      const refill = await kakaoKeywordSearch(stripped, refillBias, remaining);
+      if (!refill.error && refill.hits.length) {
+        kakao = {
+          hits: mergeKakaoHitsUnique(kakao.hits, refill.hits),
+          calls: kakao.calls + refill.calls,
+          error: null,
+          ms: kakao.ms + refill.ms,
+          timedOut: kakao.timedOut || refill.timedOut,
+        };
+      } else {
+        kakao = {
+          ...kakao,
+          calls: kakao.calls + refill.calls,
+          ms: kakao.ms + refill.ms,
+          timedOut: kakao.timedOut || refill.timedOut,
+        };
+      }
+    }
+  }
+
   const points = [
     ...kakao.hits.map((h) => ({ lat: h.lat, lng: h.lng })),
     ...ours.places.map((h) => ({ lat: h.lat, lng: h.lng })),
   ];
   const saved = await fetchSavedNear(admin, points);
-  // Exact-name #1 uses region anchor when present, else map/my bias (same as ranking origin).
-  const origin = anchor ?? biasPoint;
+  // Exact-name #1 uses region/station anchor when present, else map/my bias.
+  const origin = anchorResolved ?? biasPoint;
   const hits = mergeKakaoFirst(kakao.hits, ours.places, searchQ, saved, limit, origin);
 
   return json({
@@ -554,7 +647,7 @@ export async function POST(req: Request) {
       kakaoError: null,
       fallback: false,
       fallbackReason: null,
-      anchor,
+      anchor: anchorResolved,
       typoCorrection,
     },
   });

@@ -83,10 +83,24 @@ export type MapSearchKfApiResponse = {
     kakaoError: string | null;
     fallback: boolean;
     fallbackReason: string | null;
-    anchor?: { lat: number; lng: number } | null;
+    /** Region/station bias used for ranking + camera (token/source when resolved). */
+    anchor?: {
+      lat: number;
+      lng: number;
+      token?: string;
+      source?: string;
+    } | null;
     /** Present when Kakao was empty and we re-searched a famous-name typo fix. */
     typoCorrection?: { original: string; corrected: string } | null;
   };
+};
+
+/** Resolved catalog anchor for map-search-kf. */
+export type MapSearchAnchor = {
+  lat: number;
+  lng: number;
+  token: string;
+  source: string;
 };
 
 export type MapKakaoSearchApiResponse = {
@@ -552,9 +566,9 @@ export function isRegionToken(tok: string): boolean {
   const t = tok.trim();
   if (t.length < 2) return false;
   if (WELL_KNOWN_REGION_TOKENS.has(t)) return true;
-  // 역명 (강남역·홍대입구역) — branch queries peel "강남역점" → this.
-  if (/역$/.test(t) && t.length >= 3) return true;
   // 행정구역 접미 (로·길은 도로명이라 제외). "대부도" 등 …도 섬·광역도.
+  // Note: "…역" is not a region token here — peelBranchPointToken / areaAnchor
+  // resolve subway stations via the station catalog (avoids 강남→강남구).
   if (/[시구군동읍면리]$/.test(t)) return true;
   if (/도$/.test(t) && t.length >= 3) return true;
   return false;
@@ -571,6 +585,8 @@ export function peelBranchPointToken(tok: string): string | null {
   const base = t.slice(0, -1);
   if (base.length < 2) return null;
   if (isRegionToken(base)) return base;
+  // Subway branch: 강남역점 / 홍대입구역점 → keep "…역" for station catalog.
+  if (/역$/.test(base) && base.length >= 3) return base;
   // Nickname without 동/역 suffix still counts when well-known after peel (성수점→성수).
   const noStation = /역$/.test(base) && base.length > 2 ? base.slice(0, -1) : base;
   if (isRegionToken(noStation)) return base;

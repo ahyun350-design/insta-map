@@ -12,8 +12,11 @@ import {
   mergeKakaoFirst,
   pickExactNearOrigin,
   queryTokens,
+  STATION_BRANCH_NEAR_M,
+  isStationBranchPointQuery,
   reorderKakaoByBranchAnchor,
   resolveSearchBias,
+  stripBranchPointSuffixes,
   suggestFamousTypoCorrection,
 } from "@/lib/adminMapSearchKf";
 import { parseRegionNameQuery, peelBranchPointToken } from "@/lib/adminMapSearch";
@@ -249,15 +252,26 @@ test("peelBranchPointToken / parseRegionNameQuery: …점 → region anchor", ()
   });
 });
 
-test("reorderKakaoByBranchAnchor: nearer to anchor first; exact name wins", () => {
+test("reorderKakaoByBranchAnchor: nearer to anchor first; exact name wins; >1km sinks", () => {
   const anchor = { lat: 37.4979, lng: 127.0276 }; // 강남역
-  const far = kakao({ id: "far", name: "스타벅스 홍대점", lat: 37.556, lng: 126.924 });
+  const far = kakao({ id: "far", name: "스타벅스 학동역점", lat: 37.514, lng: 127.032 }); // ~1.8km
+  const mid = kakao({ id: "mid", name: "스타벅스 언주역점", lat: 37.507, lng: 127.033 }); // ~1.2km
   const near = kakao({ id: "near", name: "스타벅스 강남점", lat: 37.498, lng: 127.028 });
-  const exact = kakao({ id: "exact", name: "스타벅스 강남역점", lat: 37.55, lng: 127.05 });
-  const out = reorderKakaoByBranchAnchor([far, exact, near], "스타벅스 강남역점", anchor);
+  const exact = kakao({
+    id: "exact",
+    name: "스타벅스 강남역점",
+    lat: 37.55,
+    lng: 127.05,
+  }); // far but exact name
+  assert.ok(isStationBranchPointQuery("스타벅스 강남역점"));
+  assert.equal(stripBranchPointSuffixes("스타벅스 강남역점"), "스타벅스 강남역");
+  assert.ok(STATION_BRANCH_NEAR_M === 1000);
+  const out = reorderKakaoByBranchAnchor([far, mid, exact, near], "스타벅스 강남역점", anchor);
   assert.equal(out[0]?.id, "exact");
   assert.equal(out[1]?.id, "near");
-  assert.equal(out[2]?.id, "far");
+  // mid/far both >1km — still after near; order among far by distance
+  assert.ok(out.findIndex((h) => h.id === "near") < out.findIndex((h) => h.id === "mid"));
+  assert.ok(out.findIndex((h) => h.id === "mid") < out.findIndex((h) => h.id === "far"));
 });
 
 test("suggestFamousTypoCorrection: edit-distance 1 for chain / landmark only", () => {

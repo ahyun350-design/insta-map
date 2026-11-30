@@ -35,13 +35,16 @@ export const QUERIES = [
   { q: "이디야커피 망원", name: /이디야/, at: near(37.556, 126.9101, 1000), type: "체인+지역(추가)" },
 ];
 
-/** Branch-point queries ("…역점" / "…점"): #1 within 1km of the named station/neighbourhood. */
+/**
+ * Branch-point queries ("…역점" / "…점").
+ * Judges (measure-search-kf): #1 ≤500m of anchor; top-1..3 all ≤1km.
+ */
 export const BRANCH_POINT_QUERIES = [
-  { q: "스타벅스 강남역점", name: /스타벅스/, at: near(37.4979, 127.0276, 1000), type: "체인+지점점" },
-  { q: "메가커피 성수역점", name: /메가/, at: near(37.5446, 127.056, 1000), type: "체인+지점점" },
-  { q: "이디야 홍대입구역점", name: /이디야/, at: near(37.5572, 126.9245, 1000), type: "체인+지점점" },
-  { q: "올리브영 명동점", name: /올리브영/, at: near(37.5636, 126.985, 1000), type: "체인+지점점" },
-  { q: "투썸 잠실점", name: /투썸/, at: near(37.5133, 127.1001, 1000), type: "체인+지점점" },
+  { q: "스타벅스 강남역점", name: /스타벅스/, at: near(37.4979, 127.0276, 500), top3R: 1000, type: "체인+지점점" },
+  { q: "메가커피 성수역점", name: /메가/, at: near(37.5446, 127.056, 500), top3R: 1000, type: "체인+지점점" },
+  { q: "이디야 홍대입구역점", name: /이디야/, at: near(37.5572, 126.9245, 500), top3R: 1000, type: "체인+지점점" },
+  { q: "올리브영 명동점", name: /올리브영/, at: near(37.5636, 126.985, 500), top3R: 1000, type: "체인+지점점" },
+  { q: "투썸 잠실점", name: /투썸/, at: near(37.5133, 127.1001, 500), top3R: 1000, type: "체인+지점점" },
 ];
 
 export function distM(a, b) {

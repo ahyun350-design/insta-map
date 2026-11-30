@@ -13504,10 +13504,18 @@ function HomePageContent() {
       }
       prefetchTilesForSearchResults(pinned, 3);
       const gl = getExpandedMapLibreAdapter(expandedMapRef.current);
-      const plan = planSearchCamera(
-        pinned.map((p) => ({ lat: parseFloat(String(p.y)), lng: parseFloat(String(p.x)) })),
-        origin,
-      );
+      const resultPts = pinned.map((p) => ({
+        lat: parseFloat(String(p.y)),
+        lng: parseFloat(String(p.x)),
+      }));
+      // Station/region anchor + top results drive the camera (not map-center bias alone).
+      const cameraPts =
+        data?.diag.anchor &&
+        Number.isFinite(data.diag.anchor.lat) &&
+        Number.isFinite(data.diag.anchor.lng)
+          ? [{ lat: data.diag.anchor.lat, lng: data.diag.anchor.lng }, ...resultPts]
+          : resultPts;
+      const plan = planSearchCamera(cameraPts, origin);
       const sheetInset = visibleSheetInset(
         mapExpandedRef.current?.getBoundingClientRect() ?? null,
         mapExpandedRef.current?.closest('[aria-label="전체 지도"]')

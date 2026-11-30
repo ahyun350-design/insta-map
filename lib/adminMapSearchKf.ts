@@ -396,9 +396,43 @@ export function pickExactNearOrigin(
   return best;
 }
 
+/** Chain+station branch: keep hits within this of the station above farther ones. */
+export const STATION_BRANCH_NEAR_M = 1000;
+
+/** True when query has a "…역점" (or peeled …역) branch-point token. */
+export function isStationBranchPointQuery(query: string): boolean {
+  return query
+    .trim()
+    .split(/\s+/)
+    .some((w) => {
+      const peeled = peelBranchPointToken(w);
+      return peeled != null && /역$/.test(peeled);
+    });
+}
+
+/** "스타벅스 강남역점" → "스타벅스 강남역" (strip trailing 점 from branch tokens only). */
+export function stripBranchPointSuffixes(query: string): string {
+  return query
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((w) => peelBranchPointToken(w) ?? w)
+    .join(" ");
+}
+
+export function countHitsWithinAnchor(
+  hits: Array<{ lat: number; lng: number }>,
+  anchor: { lat: number; lng: number } | null,
+  radiusM: number,
+): number {
+  if (!anchor || !Number.isFinite(anchor.lat) || !Number.isFinite(anchor.lng)) return 0;
+  return hits.filter((h) => distanceMeters(anchor.lat, anchor.lng, h.lat, h.lng) <= radiusM).length;
+}
+
 /**
- * Chain + branch-point / region query: reorder Kakao hits by distance to the
- * region·station anchor. Exact full-name match (normalized) wins #1.
+ * Chain + "…점" branch query: reorder Kakao by distance to anchor.
+ * Exact full-name match wins #1. For station branches, hits beyond
+ * STATION_BRANCH_NEAR_M sink below in-radius hits.
  */
 export function reorderKakaoByBranchAnchor(
   kakao: KakaoKeywordHit[],
@@ -424,8 +458,30 @@ export function reorderKakaoByBranchAnchor(
     exact: qCanon.length > 0 && canonicalPlaceName(k.name) === qCanon,
     d: distanceMeters(anchor.lat, anchor.lng, k.lat, k.lng),
   }));
-  scored.sort((a, b) => Number(b.exact) - Number(a.exact) || a.d - b.d || a.i - b.i);
+  scored.sort((a, b) => {
+    if (a.exact !== b.exact) return Number(b.exact) - Number(a.exact);
+    // Branch-point: keep within 1km of anchor above farther Kakao hits.
+    const aNear = a.d <= STATION_BRANCH_NEAR_M;
+    const bNear = b.d <= STATION_BRANCH_NEAR_M;
+    if (aNear !== bNear) return Number(bNear) - Number(aNear);
+    return a.d - b.d || a.i - b.i;
+  });
   return scored.map((x) => x.k);
+}
+
+/** Merge Kakao pages / refill without duplicate ids (first wins). */
+export function mergeKakaoHitsUnique(
+  primary: KakaoKeywordHit[],
+  extra: KakaoKeywordHit[],
+): KakaoKeywordHit[] {
+  const seen = new Set(primary.map((h) => h.id));
+  const out = [...primary];
+  for (const h of extra) {
+    if (seen.has(h.id)) continue;
+    seen.add(h.id);
+    out.push(h);
+  }
+  return out;
 }
 
 /**

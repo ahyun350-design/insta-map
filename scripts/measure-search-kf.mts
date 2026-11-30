@@ -30,7 +30,14 @@ const raw = (env.EXTRACT_INTERNAL_SECRET || env.SUPABASE_SERVICE_ROLE_KEY || "")
 const E2E = createHash("sha256").update(`pindmap-map-preview-e2e:v1:${raw}`).digest("hex").slice(0, 32);
 
 type Top = { name: string; addr?: string | null; lat?: number; lng?: number };
-type Case = { q: string; type: string; center: { lat: number; lng: number }; judgeTop: (top: Top | null) => boolean };
+type Case = {
+  q: string;
+  type: string;
+  center: { lat: number; lng: number };
+  judgeTop: (top: Top | null) => boolean;
+  /** Branch-point: also require top-1..3 within top3R of the same anchor. */
+  judgeTops?: (tops: Top[]) => boolean;
+};
 
 const norm = (s: string) => s.toLowerCase().replace(/[\s()[\]·.,'"\-_/]/g, "");
 const distM = (a: { lat: number; lng: number }, b: { lat: number; lng: number }) =>
@@ -43,7 +50,25 @@ const toCase = (t: { q: string; type: string }, center = CENTER): Case => ({
   judgeTop: (top: Top | null) => judge(t, top),
 });
 const cases: Case[] = QUERIES.map((t: { q: string; type: string }) => toCase(t));
-const branchCases: Case[] = BRANCH_POINT_QUERIES.map((t: { q: string; type: string }) => toCase(t));
+const branchCases: Case[] = BRANCH_POINT_QUERIES.map(
+  (t: { q: string; type: string; name: RegExp; at: { lat: number; lng: number; r: number }; top3R?: number }) => ({
+    ...toCase(t),
+    judgeTops: (tops: Top[]) => {
+      if (!judge(t, tops[0] ?? null)) return false;
+      const r3 = t.top3R ?? 1000;
+      const need = Math.min(3, Math.max(1, tops.length));
+      if (tops.length < need) return false;
+      return tops.slice(0, need).every(
+        (top) =>
+          !!top &&
+          t.name.test(top.name || "") &&
+          Number.isFinite(top.lat) &&
+          Number.isFinite(top.lng) &&
+          distM(t.at, { lat: top.lat!, lng: top.lng! }) <= r3,
+      );
+    },
+  }),
+);
 const localFile = path.join(ROOT, "e2e/artifacts/search-merge/local-shops.json");
 if (fs.existsSync(localFile)) {
   for (const s of JSON.parse(fs.readFileSync(localFile, "utf8")) as Array<{
@@ -104,17 +129,25 @@ const measureOne = async (c: Case): Promise<Row> => {
   const afterRows = (kf.data?.hits ?? []).map(toSearchRow);
   const beforeTop = topOf(beforeRows[0]);
   const afterTop = topOf(afterRows[0]);
+  const afterTops = afterRows.slice(0, 3).map(topOf).filter((x): x is Top => !!x);
+  const afterOk = c.judgeTops ? c.judgeTops(afterTops) : c.judgeTop(afterTop);
+  const anchor = kf.data?.diag?.anchor ?? null;
   return {
     q: c.q,
     type: c.type,
     beforeOk: c.judgeTop(beforeTop),
     beforeTop: beforeTop?.name ?? null,
     beforeMs: Math.round(beforeMs),
-    afterOk: c.judgeTop(afterTop),
+    afterOk,
     afterTop: afterTop?.name ?? null,
+    afterTop3: afterTops.map((t) => t.name),
     afterMs: Math.round(kf.ms),
     fallback: kf.data?.diag?.fallback ?? false,
     kakaoCalls: kf.data?.diag?.kakaoCalls ?? 0,
+    anchorToken: anchor && "token" in anchor ? (anchor as { token?: string }).token ?? null : null,
+    anchorSource: anchor && "source" in anchor ? (anchor as { source?: string }).source ?? null : null,
+    anchorLat: anchor?.lat ?? null,
+    anchorLng: anchor?.lng ?? null,
   };
 };
 
