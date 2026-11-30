@@ -1,11 +1,16 @@
 /**
  * Kakao-first admin MapLibre search merge (pure helpers).
  * Kakao order preserved; PinMap badge + our-only append; never stores Kakao rows.
+ * Exact DB name (normalized + chain aliases) within 2km of search origin → force #1.
  */
 
 import {
+  CHAIN_ALIASES,
   RESULT_LIMIT,
+  canonicalPlaceName,
+  chainAliasQuery,
   chainAwareNamesMatch,
+  nameQueryForRpc,
   placeDisplayName,
   rankMergedHits,
   type KakaoKeywordHit,
@@ -19,6 +24,8 @@ export const KAKAO_KF_PAGE_SIZE = 15;
 export const KAKAO_KF_MAX_CALLS = 2;
 export const PINMAP_APPEND_MAX = 5;
 export const PINMAP_MATCH_RADIUS_M = 100;
+/** Exact DB name match within this of search origin (region anchor ?? bias) → force #1. */
+export const EXACT_NAME_BIAS_RADIUS_M = 2000;
 /** Use my location as bias when within this of the map center. */
 export const MY_BIAS_MAX_M = 1000;
 
@@ -145,9 +152,157 @@ export function appendOurOnlyHits(
   return candidates.slice(0, limit);
 }
 
+/** True when `canon` is a known chain root (alias table), not a random POI name. */
+function isKnownChainRoot(canon: string): boolean {
+  if (!canon || canon.length < 2) return false;
+  for (const [k, v] of Object.entries(CHAIN_ALIASES)) {
+    if (canonicalPlaceName(k) === canon || canonicalPlaceName(v) === canon) return true;
+  }
+  return Boolean(chainAliasQuery(canon));
+}
+
+/**
+ * Exact name only (normalized + chain aliases). No typo / containment / similarity.
+ * - Full display or bare name equals the query, or
+ * - Peeled brand (region removed) equals place name, or
+ * - Known chain brand is the exact leading root of the place name (branch suffix OK).
+ */
+export function isExactDbNameMatch(query: string, place: OurPlaceHit): boolean {
+  const qFull = canonicalPlaceName(query.trim());
+  if (!qFull) return false;
+  const peeled = nameQueryForRpc(query);
+  const qBrand = canonicalPlaceName((peeled ?? query).trim());
+  const display = canonicalPlaceName(placeDisplayName(place));
+  const name = canonicalPlaceName(place.name);
+
+  if (display === qFull || name === qFull) {
+    // Reject sangga "경복궁 서교점" style: bare name equals query but display adds non-chain branch.
+    if (display === qFull) return true;
+    if (display === name) return true;
+    if (place.source !== "sangga") return true;
+    if (place.branch && isKnownChainRoot(name)) return true;
+    return false;
+  }
+
+  if (peeled && (name === qBrand || display === qBrand)) return true;
+
+  // Chain brand exact as leading root: "빽다방홍대입구점" / "메가엠지씨커피성수역점".
+  if (isKnownChainRoot(qBrand) && (name.startsWith(qBrand) || display.startsWith(qBrand))) {
+    return true;
+  }
+  return false;
+}
+
+/** Catalog / station twins may sit slightly farther than shop pin-radius. */
+export const EXACT_TWIN_CATALOG_RADIUS_M = 500;
+
+/** Same place for exact-#1 Kakao twin: distance + prefix/equality — not loose containment. */
+export function isExactPlaceTwin(
+  a: { name: string; lat: number; lng: number },
+  b: { name: string; lat: number; lng: number },
+  radiusM = PINMAP_MATCH_RADIUS_M,
+): boolean {
+  if (distanceMeters(a.lat, a.lng, b.lat, b.lng) > radiusM) return false;
+  const ca = canonicalPlaceName(a.name);
+  const cb = canonicalPlaceName(b.name);
+  if (!ca || !cb) return false;
+  if (ca === cb) return true;
+  return ca.startsWith(cb) || cb.startsWith(ca);
+}
+
+function twinRadiusFor(exact: OurPlaceHit): number {
+  if (
+    exact.source === "station" ||
+    exact.source === "tour" ||
+    exact.source === "landmark" ||
+    exact.source === "dong" ||
+    exact.source === "gu" ||
+    exact.source === "si"
+  ) {
+    return EXACT_TWIN_CATALOG_RADIUS_M;
+  }
+  return PINMAP_MATCH_RADIUS_M;
+}
+
+function savedAsPlaceHits(saved: SavedPlaceLite[]): OurPlaceHit[] {
+  const out: OurPlaceHit[] = [];
+  for (let i = 0; i < saved.length; i++) {
+    const s = saved[i]!;
+    if (!s.name || !Number.isFinite(s.lat) || !Number.isFinite(s.lng)) continue;
+    out.push({
+      kind: "place",
+      id: `places:${s.user_id ?? i}:${s.name}`,
+      source: "sangga",
+      name: s.name,
+      branch: null,
+      category: null,
+      address: null,
+      floor: null,
+      lat: s.lat as number,
+      lng: s.lng as number,
+      distM: null,
+      score: 300,
+    });
+  }
+  return out;
+}
+
+/**
+ * Closest our/places row whose name is exact (normalized + chain aliases) within
+ * `radiusM` of `origin`. No typo / similarity boost.
+ */
+export function pickExactNearOrigin(
+  ours: OurPlaceHit[],
+  query: string,
+  origin: { lat: number; lng: number } | null,
+  saved: SavedPlaceLite[] = [],
+  radiusM: number = EXACT_NAME_BIAS_RADIUS_M,
+): OurPlaceHit | null {
+  if (!origin || !Number.isFinite(origin.lat) || !Number.isFinite(origin.lng)) return null;
+  const pool = [...ours, ...savedAsPlaceHits(saved)];
+  let best: OurPlaceHit | null = null;
+  let bestD = Infinity;
+  for (const p of pool) {
+    if (!isExactDbNameMatch(query, p)) continue;
+    const d = distanceMeters(origin.lat, origin.lng, p.lat, p.lng);
+    if (d > radiusM) continue;
+    if (d < bestD) {
+      best = p;
+      bestD = d;
+    }
+  }
+  return best;
+}
+
+/**
+ * Force exact DB match to #1. If Kakao already has the same place, promote that Kakao
+ * row (no duplicate). Otherwise insert our row ahead of Kakao.
+ */
+export function pinExactDbFirst(
+  kakao: KakaoKeywordHit[],
+  exact: OurPlaceHit | null,
+): { kakao: KakaoKeywordHit[]; pinnedOur: OurPlaceHit | null } {
+  if (!exact) return { kakao, pinnedOur: null };
+  const twinR = twinRadiusFor(exact);
+  const twinIdx = kakao.findIndex((k) =>
+    isExactPlaceTwin(
+      { name: placeDisplayName(exact), lat: exact.lat, lng: exact.lng },
+      { name: k.name, lat: k.lat, lng: k.lng },
+      twinR,
+    ),
+  );
+  if (twinIdx >= 0) {
+    const twin = kakao[twinIdx]!;
+    const rest = kakao.filter((_, i) => i !== twinIdx);
+    return { kakao: [twin, ...rest], pinnedOur: null };
+  }
+  return { kakao, pinnedOur: exact };
+}
+
 /**
  * Kakao-first merge: Kakao order (+ badges) then our-only appends.
- * Does **not** use rankMergedHits / old-engine similarity fill.
+ * Exact DB name within 2km of `origin` is pinned #1 (Kakao twin preferred).
+ * Does **not** use rankMergedHits / old-engine similarity / typo fill.
  */
 export function mergeKakaoFirst(
   kakao: KakaoKeywordHit[],
@@ -155,15 +310,36 @@ export function mergeKakaoFirst(
   query: string,
   saved: SavedPlaceLite[] = [],
   limit: number = RESULT_LIMIT,
+  origin: { lat: number; lng: number } | null = null,
 ): OurHit[] {
-  const enriched = enrichKakaoWithPinmap(kakao, ours, saved);
-  const extras = appendOurOnlyHits(enriched, ours, query, PINMAP_APPEND_MAX);
-  // Attach save counts on append rows too.
+  const exact = pickExactNearOrigin(ours, query, origin, saved);
+  const { kakao: orderedKakao, pinnedOur } = pinExactDbFirst(kakao, exact);
+  const enriched = enrichKakaoWithPinmap(orderedKakao, ours, saved);
+  const extras = appendOurOnlyHits(enriched, ours, query, PINMAP_APPEND_MAX).filter(
+    (p) =>
+      !pinnedOur ||
+      !isSamePinPlace(
+        { name: placeDisplayName(p), lat: p.lat, lng: p.lng },
+        { name: placeDisplayName(pinnedOur), lat: pinnedOur.lat, lng: pinnedOur.lng },
+      ),
+  );
   const extrasWithSaves = extras.map((p) => {
     const n = countSavedUsers(placeDisplayName(p), p.lat, p.lng, saved, PINMAP_MATCH_RADIUS_M);
     return n > 0 ? { ...p, pinSaveCount: n } : p;
   });
-  return [...enriched, ...extrasWithSaves].slice(0, Math.max(limit, enriched.length + extrasWithSaves.length));
+  let head: OurHit[] = enriched;
+  if (pinnedOur) {
+    const n = countSavedUsers(
+      placeDisplayName(pinnedOur),
+      pinnedOur.lat,
+      pinnedOur.lng,
+      saved,
+      PINMAP_MATCH_RADIUS_M,
+    );
+    const pinned = n > 0 ? { ...pinnedOur, pinSaveCount: n } : pinnedOur;
+    head = [pinned, ...enriched];
+  }
+  return [...head, ...extrasWithSaves].slice(0, Math.max(limit, head.length + extrasWithSaves.length));
 }
 
 /**

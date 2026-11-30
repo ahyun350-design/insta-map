@@ -500,7 +500,9 @@ export async function POST(req: Request) {
     ...ours.places.map((h) => ({ lat: h.lat, lng: h.lng })),
   ];
   const saved = await fetchSavedNear(admin, points);
-  const hits = mergeKakaoFirst(kakao.hits, ours.places, q, saved, limit);
+  // Exact-name #1 uses region anchor when present, else map/my bias (same as ranking origin).
+  const origin = anchor ?? biasPoint;
+  const hits = mergeKakaoFirst(kakao.hits, ours.places, q, saved, limit, origin);
 
   return json({
     hits,

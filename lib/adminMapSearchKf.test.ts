@@ -2,12 +2,15 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { KakaoKeywordHit, OurPlaceHit } from "@/lib/adminMapSearch";
 import {
+  EXACT_NAME_BIAS_RADIUS_M,
   MY_BIAS_MAX_M,
   PINMAP_APPEND_MAX,
   appendOurOnlyHits,
   classifyKakaoFailure,
   hitContainsAllTokens,
+  isExactDbNameMatch,
   mergeKakaoFirst,
+  pickExactNearOrigin,
   queryTokens,
   resolveSearchBias,
 } from "@/lib/adminMapSearchKf";
@@ -110,4 +113,136 @@ test("classifyKakaoFailure", () => {
   assert.equal(classifyKakaoFailure("http_429", false), "quota");
   assert.equal(classifyKakaoFailure("http_500", false), "http_error");
   assert.equal(classifyKakaoFailure(null, false), null);
+});
+
+test("isExactDbNameMatch: chain alias + peeled region; no typo boost", () => {
+  assert.equal(
+    isExactDbNameMatch("마포구", place({ id: "1", name: "마포구", source: "gu" })),
+    true,
+  );
+  assert.equal(
+    isExactDbNameMatch(
+      "메가커피 성수",
+      place({ id: "2", name: "메가엠지씨커피", branch: "성수역점", address: "서울 성동구" }),
+    ),
+    true,
+  );
+  assert.equal(
+    isExactDbNameMatch("이디야 강남", place({ id: "3", name: "이디야커피", branch: "강남역점" })),
+    true,
+  );
+  assert.equal(
+    isExactDbNameMatch("빽다방", place({ id: "b", name: "빽다방홍대 입구점" })),
+    true,
+  );
+  // Sangga shop that reuses a landmark name + branch must NOT count as exact.
+  assert.equal(
+    isExactDbNameMatch("경복궁", place({ id: "fake", name: "경복궁", branch: "서교점" })),
+    false,
+  );
+  assert.equal(
+    isExactDbNameMatch("경복궁", place({ id: "real", name: "경복궁", source: "tour" })),
+    true,
+  );
+  // Typo / similarity must not count as exact.
+  assert.equal(isExactDbNameMatch("스타벅수", place({ id: "4", name: "스타벅스" })), false);
+  assert.equal(isExactDbNameMatch("경복구", place({ id: "5", name: "경복궁", source: "tour" })), false);
+});
+
+test("mergeKakaoFirst: station exact wins over Kakao name-containment near miss", () => {
+  const origin = { lat: 37.5572, lng: 126.9245 };
+  const ours = [
+    place({
+      id: "st",
+      name: "홍대입구역",
+      source: "station",
+      lat: 37.5572,
+      lng: 126.9245,
+    }),
+  ];
+  const k = [
+    kakao({
+      id: "shop",
+      name: "벌툰 봉화당 홍대입구역점",
+      lat: 37.5573,
+      lng: 126.9246,
+    }),
+  ];
+  const out = mergeKakaoFirst(k, ours, "홍대입구역", [], 15, origin);
+  assert.equal(out[0]?.kind, "place");
+  assert.equal((out[0] as OurPlaceHit).id, "st");
+});
+
+test("pickExactNearOrigin: within 2km only; closest wins", () => {
+  const origin = { lat: 37.4979, lng: 127.0276 }; // 강남
+  const near = place({
+    id: "near",
+    name: "이디야커피",
+    branch: "강남역점",
+    lat: 37.498,
+    lng: 127.028,
+    address: "서울 강남구",
+  });
+  const far = place({
+    id: "far",
+    name: "이디야커피",
+    branch: "홍대점",
+    lat: 37.5563,
+    lng: 126.9236,
+    address: "서울 마포구",
+  });
+  assert.equal(pickExactNearOrigin([far, near], "이디야 강남", origin)?.id, "near");
+  assert.equal(pickExactNearOrigin([far], "이디야 강남", origin), null);
+  assert.ok(EXACT_NAME_BIAS_RADIUS_M === 2000);
+});
+
+test("mergeKakaoFirst: exact DB within 2km pins Kakao twin as #1 (no dup)", () => {
+  const origin = { lat: 37.5638, lng: 126.9084 }; // 마포구
+  const ours = [place({ id: "gu", name: "마포구", source: "gu", lat: 37.5638, lng: 126.9084 })];
+  const k = [
+    kakao({ id: "k1", name: "홍대걷고싶은거리", lat: 37.556, lng: 126.923 }),
+    kakao({ id: "k2", name: "마포구", lat: 37.5638, lng: 126.9084 }),
+  ];
+  const out = mergeKakaoFirst(k, ours, "마포구", [], 15, origin);
+  assert.equal(out[0]?.kind, "kakao");
+  assert.equal((out[0] as KakaoKeywordHit).id, "k2");
+  assert.equal(out.filter((h) => h.kind === "kakao" && (h as KakaoKeywordHit).id === "k2").length, 1);
+});
+
+test("mergeKakaoFirst: exact our-only row becomes #1 when Kakao has no twin", () => {
+  const origin = { lat: 37.5446, lng: 127.056 }; // 성수
+  const ours = [
+    place({
+      id: "mega",
+      name: "메가엠지씨커피",
+      branch: "성수역점",
+      lat: 37.5446,
+      lng: 127.056,
+      address: "서울 성동구 성수동",
+    }),
+  ];
+  const k = [
+    kakao({ id: "wrong", name: "메가MGC커피 서울숲공원점", lat: 37.544, lng: 127.04 }),
+  ];
+  const out = mergeKakaoFirst(k, ours, "메가커피 성수", [], 15, origin);
+  assert.equal(out[0]?.kind, "place");
+  assert.equal((out[0] as OurPlaceHit).id, "mega");
+  assert.equal((out[1] as KakaoKeywordHit).id, "wrong");
+});
+
+test("mergeKakaoFirst: does not pin typo / beyond 2km", () => {
+  const origin = { lat: 37.5563, lng: 126.9236 };
+  const ours = [
+    place({ id: "sb", name: "스타벅스", branch: "홍대점", lat: 37.556, lng: 126.924 }),
+    place({ id: "gn", name: "경복궁", source: "tour", lat: 37.5796, lng: 126.977 }),
+  ];
+  const outTypo = mergeKakaoFirst([], ours, "스타벅수", [], 15, origin);
+  assert.ok(!outTypo.some((h) => h.kind === "place" && (h as OurPlaceHit).id === "sb" && outTypo[0] === h));
+  // Empty Kakao + typo: may still append token hits, but exact pin must not fire for 스타벅스.
+  const exactPin = pickExactNearOrigin(ours, "스타벅수", origin);
+  assert.equal(exactPin, null);
+
+  // 경복궁 is >2km from 홍대 bias — even exact name for 경복궁 query would need origin near palace.
+  const farPin = pickExactNearOrigin(ours, "경복궁", origin);
+  assert.equal(farPin, null);
 });
