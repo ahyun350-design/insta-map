@@ -2083,6 +2083,10 @@ function HomePageContent() {
   /** Snapshot of list rows while a card is open (state alone can race on close). */
   const mapSearchRestoreRowsRef = useRef<MapSearchPlaceResult[]>([]);
   const [mapSearchLabel, setMapSearchLabel] = useState("");
+  const [mapSearchTypoCorrection, setMapSearchTypoCorrection] = useState<{
+    original: string;
+    corrected: string;
+  } | null>(null);
   const [isMapSearchSheetOpen, setIsMapSearchSheetOpen] = useState(false);
   /** Admin MapLibre category chip behind the current results (null = name search). */
   const [activeCategoryChip, setActiveCategoryChip] = useState<CategoryChipId | null>(null);
@@ -13165,6 +13169,7 @@ function HomePageContent() {
       limit: number,
       center: { lat: number; lng: number } | null,
       signal?: AbortSignal,
+      opts?: { skipTypoCorrection?: boolean },
     ): Promise<MapSearchKfApiResponse | null> => {
       try {
         const {
@@ -13185,6 +13190,7 @@ function HomePageContent() {
             myLat: my?.lat ?? null,
             myLng: my?.lng ?? null,
             limit,
+            skipTypoCorrection: opts?.skipTypoCorrection === true,
           }),
           signal,
         });
@@ -13411,7 +13417,7 @@ function HomePageContent() {
    * (PinMap badge + our-only append; legacy rank only when Kakao fails).
    */
   const runAdminMergedSearch = useCallback(
-    async (trimmed: string) => {
+    async (trimmed: string, opts?: { skipTypoCorrection?: boolean }) => {
       setSelectedPlace(null);
       clearAdminSearchMapPins();
       categoryRequestRef.current += 1;
@@ -13433,15 +13439,22 @@ function HomePageContent() {
       mapSearchRestoreRowsRef.current = [];
       restoreSearchListAfterCardRef.current = false;
       setMapSearchLabel(trimmed);
+      setMapSearchTypoCorrection(null);
       setMapSearchLoading(true);
       setIsMapSearchSheetOpen(true);
       mapSearchListScrollRef.current = 0;
 
-      const data = await fetchAdminKfSearch(trimmed, ADMIN_SEARCH_RESULT_LIMIT, center);
+      const data = await fetchAdminKfSearch(trimmed, ADMIN_SEARCH_RESULT_LIMIT, center, undefined, {
+        skipTypoCorrection: opts?.skipTypoCorrection === true,
+      });
       if (reqId !== adminSearchRequestRef.current) return;
       const origin = data?.diag.anchor ?? resultDistanceOrigin(myLocationLatLngRef.current, center);
       const hits = data?.hits ?? [];
       let rows = hits.map(adminSearchHitToRow);
+      const tip = data?.diag.typoCorrection ?? null;
+      setMapSearchTypoCorrection(
+        tip && tip.original && tip.corrected ? { original: tip.original, corrected: tip.corrected } : null,
+      );
       // Address rows need live geocode for pins (same as before).
       const addressPoints = await fetchAdminAddressPoints(
         adminAddressRowsToGeocode(rows),
@@ -20007,6 +20020,10 @@ function HomePageContent() {
                           queryLabel={mapSearchLabel}
                           results={mapSearchResults}
                           loading={mapSearchLoading}
+                          typoCorrection={mapSearchTypoCorrection}
+                          onSearchOriginalQuery={(original) => {
+                            void runAdminMergedSearch(original, { skipTypoCorrection: true });
+                          }}
                           userLocation={
                             useMapLibreExpandedChrome
                               ? resultDistanceOrigin(myLocationLatLngRef.current, mapSearchCenter)

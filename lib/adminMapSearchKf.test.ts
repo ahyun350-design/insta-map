@@ -13,6 +13,7 @@ import {
   pickExactNearOrigin,
   queryTokens,
   resolveSearchBias,
+  suggestFamousTypoCorrection,
 } from "@/lib/adminMapSearchKf";
 
 const place = (over: Partial<OurPlaceHit> & { id: string; name: string }): OurPlaceHit => ({
@@ -228,6 +229,23 @@ test("mergeKakaoFirst: exact our-only row becomes #1 when Kakao has no twin", ()
   assert.equal(out[0]?.kind, "place");
   assert.equal((out[0] as OurPlaceHit).id, "mega");
   assert.equal((out[1] as KakaoKeywordHit).id, "wrong");
+});
+
+test("suggestFamousTypoCorrection: edit-distance 1 for chain / landmark only", () => {
+  assert.equal(suggestFamousTypoCorrection("스타벅수"), "스타벅스");
+  assert.equal(suggestFamousTypoCorrection("경복구"), "경복궁");
+  // Exact famous name → no suggestion
+  assert.equal(suggestFamousTypoCorrection("스타벅스"), null);
+  // Multi-token / no match → null
+  assert.equal(suggestFamousTypoCorrection("스타벅수 홍대"), null);
+  assert.equal(suggestFamousTypoCorrection("존재하지않는상호xyz"), null);
+  // Catalog station/tour can also suggest
+  assert.equal(
+    suggestFamousTypoCorrection("홍대입구억", [
+      place({ id: "st", name: "홍대입구역", source: "station", lat: 37.5572, lng: 126.9245 }),
+    ]),
+    "홍대입구역",
+  );
 });
 
 test("mergeKakaoFirst: does not pin typo / beyond 2km", () => {

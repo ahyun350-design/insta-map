@@ -17,7 +17,15 @@ import {
   type OurHit,
   type OurPlaceHit,
 } from "@/lib/adminMapSearch";
-import { countSavedUsers, distanceMeters, placeNamesMatch, type SavedPlaceLite } from "@/lib/mapPlaceMatch";
+import { koreaFamousLandmarkNames } from "@/lib/koreaMajorLabels";
+import {
+  countSavedUsers,
+  distanceMeters,
+  editDistanceAtMost1,
+  normalizePlaceName,
+  placeNamesMatch,
+  type SavedPlaceLite,
+} from "@/lib/mapPlaceMatch";
 
 export const KAKAO_KF_TIMEOUT_MS = 1500;
 export const KAKAO_KF_PAGE_SIZE = 15;
@@ -28,6 +36,118 @@ export const PINMAP_MATCH_RADIUS_M = 100;
 export const EXACT_NAME_BIAS_RADIUS_M = 2000;
 /** Use my location as bias when within this of the map center. */
 export const MY_BIAS_MAX_M = 1000;
+
+/** Major stations used for typo suggestion (edit-distance 1). */
+const FAMOUS_STATIONS = [
+  "홍대입구역",
+  "홍대입구",
+  "망원역",
+  "합정역",
+  "강남역",
+  "성수역",
+  "서울역",
+  "시청역",
+  "을지로입구역",
+  "종로3가역",
+  "동대문역",
+  "건대입구역",
+  "잠실역",
+  "여의도역",
+  "이태원역",
+  "한강진역",
+  "경복궁역",
+  "안국역",
+  "명동역",
+  "신촌역",
+  "이대역",
+  "공덕역",
+  "디지털미디어시티역",
+  "김포공항역",
+  "고속터미널역",
+  "교대역",
+  "선릉역",
+  "역삼역",
+  "삼성역",
+  "종합운동장역",
+  "왕십리역",
+  "성신여대입구역",
+] as const;
+
+type FamousCandidate = { key: string; display: string; rank: number };
+
+let famousCandidateCache: FamousCandidate[] | null = null;
+
+function preferChainDisplay(a: string, b: string): string {
+  // Prefer the longer Korean spelling for Kakao keyword (스벅 → 스타벅스).
+  return [...b].length >= [...a].length ? b : a;
+}
+
+function buildFamousCandidates(): FamousCandidate[] {
+  if (famousCandidateCache) return famousCandidateCache;
+  const byKey = new Map<string, FamousCandidate>();
+  const add = (display: string, rank: number) => {
+    const d = display.trim();
+    if (d.length < 2) return;
+    const key = normalizePlaceName(d);
+    if (key.length < 2) return;
+    const prev = byKey.get(key);
+    if (!prev || rank < prev.rank || (rank === prev.rank && d.length > prev.display.length)) {
+      byKey.set(key, { key, display: d, rank });
+    }
+  };
+  for (const name of koreaFamousLandmarkNames()) add(name, 1);
+  for (const name of FAMOUS_STATIONS) add(name, 1);
+  for (const [k, v] of Object.entries(CHAIN_ALIASES)) {
+    const display = preferChainDisplay(k, v);
+    add(display, 2);
+    add(k, 2);
+    add(v, 2);
+  }
+  // Common full chain spellings used in Kakao / 상가.
+  for (const extra of ["스타벅스", "이디야커피", "메가엠지씨커피", "투썸플레이스", "컴포즈커피", "빽다방"]) {
+    add(extra, 2);
+  }
+  famousCandidateCache = [...byKey.values()];
+  return famousCandidateCache;
+}
+
+/**
+ * When Kakao returned 0 hits: suggest a famous chain / landmark / station name
+ * within edit distance 1 of the query (normalized). Uses catalog hits when present.
+ * Returns null when no safe suggestion (never fuzzy beyond edit-1).
+ */
+export function suggestFamousTypoCorrection(
+  query: string,
+  ours: OurPlaceHit[] = [],
+): string | null {
+  const q = query.trim();
+  if (q.length < 2 || /\s/.test(q)) return null; // single-token typos only
+  const qKey = normalizePlaceName(q);
+  if (qKey.length < 2) return null;
+
+  const pool = [...buildFamousCandidates()];
+  for (const p of ours) {
+    if (p.source !== "tour" && p.source !== "landmark" && p.source !== "station") continue;
+    const display = placeDisplayName(p).trim() || p.name;
+    const key = normalizePlaceName(display);
+    if (key.length < 2) continue;
+    pool.push({ key, display: p.name.trim() || display, rank: 0 });
+  }
+
+  let best: FamousCandidate | null = null;
+  for (const c of pool) {
+    if (c.key === qKey) continue; // already exact — no "correction"
+    if (!editDistanceAtMost1(qKey, c.key)) continue;
+    if (
+      !best ||
+      c.rank < best.rank ||
+      (c.rank === best.rank && c.display.length > best.display.length)
+    ) {
+      best = c;
+    }
+  }
+  return best?.display ?? null;
+}
 
 export type SearchBias = { lat: number; lng: number; source: "my" | "map" | "none" };
 

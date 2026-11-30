@@ -22,7 +22,8 @@ export function placeNamesMatch(a: string | null | undefined, b: string | null |
   return x.includes(y) || y.includes(x);
 }
 
-function editDistanceAtMost1(a: string, b: string): boolean {
+/** Levenshtein distance ≤ 1 (insert / delete / substitute). */
+export function editDistanceAtMost1(a: string, b: string): boolean {
   if (Math.abs(a.length - b.length) > 1) return false;
   let i = 0;
   let j = 0;

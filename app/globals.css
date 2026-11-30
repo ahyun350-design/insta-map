@@ -2693,6 +2693,34 @@ select:focus-visible {
   font-weight: 600;
 }
 
+.mapSearchResultsSheetTypoTip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  margin: 0;
+  padding: 0 20px 10px;
+  font-size: 13px;
+  line-height: 1.35;
+  color: #5c616a;
+}
+.mapSearchResultsSheetTypoSep {
+  color: #b0b4bb;
+}
+.mapSearchResultsSheetTypoBtn {
+  border: none;
+  padding: 0;
+  background: none;
+  color: #1a73e8;
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.mapSearchResultsSheetTypoBtn:hover {
+  color: #1557b0;
+}
+
 .mapSearchResultsSheetLoading {
   margin: 0;
   padding: 10px 20px 14px;

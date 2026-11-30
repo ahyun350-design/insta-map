@@ -41,6 +41,12 @@ type Props = {
   resultsInAccuracyOrder?: boolean;
   /** Search still running: open right away with a "검색 중" line under any rows so far. */
   loading?: boolean;
+  /**
+   * Typo correction tip: "'스타벅스'(으)로 검색한 결과예요 · '스타벅수'로 검색"
+   * Button re-runs the original query without correction.
+   */
+  typoCorrection?: { original: string; corrected: string } | null;
+  onSearchOriginalQuery?: (original: string) => void;
 };
 
 function distanceMeters(lat1: number, lng1: number, lat2: number, lng2: number): number {
@@ -84,6 +90,8 @@ export function MapSearchResultsSheet({
   sortOrigin,
   resultsInAccuracyOrder = false,
   loading = false,
+  typoCorrection = null,
+  onSearchOriginalQuery,
 }: Props) {
   const [expanded, setExpanded] = useState(false);
   const shownResults = useMemo(
@@ -217,6 +225,23 @@ export function MapSearchResultsSheet({
           ✕
         </button>
       </div>
+      {typoCorrection && onSearchOriginalQuery ? (
+        <p className="mapSearchResultsSheetTypoTip" data-testid="map-search-typo-tip" role="status">
+          <span>
+            &apos;{typoCorrection.corrected}&apos;(으)로 검색한 결과예요
+          </span>
+          <span className="mapSearchResultsSheetTypoSep" aria-hidden>
+            ·
+          </span>
+          <button
+            type="button"
+            className="mapSearchResultsSheetTypoBtn"
+            onClick={() => onSearchOriginalQuery(typoCorrection.original)}
+          >
+            &apos;{typoCorrection.original}&apos;로 검색
+          </button>
+        </p>
+      ) : null}
 
       <ul className="mapSearchResultsSheetList">
         {shownResults.map((place) => {

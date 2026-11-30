@@ -38,6 +38,7 @@ import {
   fallbackRankedHits,
   mergeKakaoFirst,
   resolveSearchBias,
+  suggestFamousTypoCorrection,
 } from "@/lib/adminMapSearchKf";
 import type { SavedPlaceLite } from "@/lib/mapPlaceMatch";
 
@@ -57,6 +58,8 @@ type Body = {
   myLat?: unknown;
   myLng?: unknown;
   limit?: unknown;
+  /** When true, do not re-search Kakao with a typo suggestion (original-query button). */
+  skipTypoCorrection?: unknown;
 };
 
 type RpcRow = {
@@ -344,11 +347,16 @@ async function kakaoKeywordPage(
   }
 }
 
-/** Up to 2 keyword pages within one shared deadline. */
+/** Keyword pages within one shared deadline; `maxCalls` caps HTTP calls (≤ KAKAO_KF_MAX_CALLS). */
 async function kakaoKeywordSearch(
   q: string,
   bias: { lat: number; lng: number } | null,
+  maxCalls: number = KAKAO_KF_MAX_CALLS,
 ): Promise<{ hits: KakaoKeywordHit[]; calls: number; error: string | null; ms: number; timedOut: boolean }> {
+  const budget = Math.max(0, Math.min(KAKAO_KF_MAX_CALLS, Math.floor(maxCalls)));
+  if (budget <= 0) {
+    return { hits: [], calls: 0, error: null, ms: 0, timedOut: false };
+  }
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), KAKAO_KF_TIMEOUT_MS);
   const t0 = Date.now();
@@ -357,7 +365,12 @@ async function kakaoKeywordSearch(
     let hits = page1.hits;
     let calls = 1;
     let error = page1.error;
-    if (!error && !page1.isEnd && page1.hits.length >= KAKAO_KF_PAGE_SIZE && calls < KAKAO_KF_MAX_CALLS) {
+    if (
+      !error &&
+      !page1.isEnd &&
+      page1.hits.length >= KAKAO_KF_PAGE_SIZE &&
+      calls < budget
+    ) {
       const page2 = await kakaoKeywordPage(q, bias, 2, ac.signal);
       calls += 1;
       if (!page2.error) hits = [...hits, ...page2.hits];
@@ -421,6 +434,7 @@ export async function POST(req: Request) {
   const myLat = Number(body.myLat);
   const myLng = Number(body.myLng);
   const limit = Math.max(1, Math.min(30, Number(body.limit) || RESULT_LIMIT));
+  const skipTypoCorrection = body.skipTypoCorrection === true;
   if (q.length < 2) {
     return NextResponse.json({ error: "bad_input" }, { status: 400 });
   }
@@ -468,12 +482,16 @@ export async function POST(req: Request) {
 
   // —— Keyword: Kakao + our DB in parallel ——
   const anchorP = areaAnchor(admin, q, mapCenter);
-  const kakaoP = kakaoKeywordSearch(q, biasPoint);
+  const kakaoP = kakaoKeywordSearch(q, biasPoint, KAKAO_KF_MAX_CALLS);
 
   // Start our places after we know anchor (needed for region distance); overlap with Kakao.
   const anchor = await anchorP;
   const rpcCenter = anchor ?? biasPoint ?? mapCenter;
-  const [kakao, ours] = await Promise.all([kakaoP, fetchOurPlaces(admin, q, rpcCenter)]);
+  const [kakao0, ours] = await Promise.all([kakaoP, fetchOurPlaces(admin, q, rpcCenter)]);
+
+  let kakao = kakao0;
+  let searchQ = q;
+  let typoCorrection: { original: string; corrected: string } | null = null;
 
   const failReason = classifyKakaoFailure(kakao.error, kakao.timedOut || kakao.ms > KAKAO_KF_TIMEOUT_MS);
   if (failReason) {
@@ -491,8 +509,29 @@ export async function POST(req: Request) {
         fallback: true,
         fallbackReason: failReason,
         anchor,
+        typoCorrection: null,
       },
     });
+  }
+
+  // Kakao success with 0 hits → optional famous-name typo re-search (remaining call budget).
+  if (!skipTypoCorrection && kakao.hits.length === 0) {
+    const remaining = KAKAO_KF_MAX_CALLS - kakao.calls;
+    const suggestion = remaining > 0 ? suggestFamousTypoCorrection(q, ours.places) : null;
+    if (suggestion && suggestion !== q) {
+      const retry = await kakaoKeywordSearch(suggestion, biasPoint, remaining);
+      kakao = {
+        hits: retry.hits,
+        calls: kakao.calls + retry.calls,
+        error: retry.error,
+        ms: kakao.ms + retry.ms,
+        timedOut: kakao.timedOut || retry.timedOut,
+      };
+      if (retry.hits.length > 0) {
+        searchQ = suggestion;
+        typoCorrection = { original: q, corrected: suggestion };
+      }
+    }
   }
 
   const points = [
@@ -502,7 +541,7 @@ export async function POST(req: Request) {
   const saved = await fetchSavedNear(admin, points);
   // Exact-name #1 uses region anchor when present, else map/my bias (same as ranking origin).
   const origin = anchor ?? biasPoint;
-  const hits = mergeKakaoFirst(kakao.hits, ours.places, q, saved, limit, origin);
+  const hits = mergeKakaoFirst(kakao.hits, ours.places, searchQ, saved, limit, origin);
 
   return json({
     hits,
@@ -516,6 +555,7 @@ export async function POST(req: Request) {
       fallback: false,
       fallbackReason: null,
       anchor,
+      typoCorrection,
     },
   });
 }

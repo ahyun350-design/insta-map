@@ -84,6 +84,8 @@ export type MapSearchKfApiResponse = {
     fallback: boolean;
     fallbackReason: string | null;
     anchor?: { lat: number; lng: number } | null;
+    /** Present when Kakao was empty and we re-searched a famous-name typo fix. */
+    typoCorrection?: { original: string; corrected: string } | null;
   };
 };
 
