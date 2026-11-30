@@ -19,7 +19,8 @@
     "generate:subway-overlay": "npx tsx scripts/generate-subway-overlay.ts",
     "test:kakao-search-diag": "npx tsx --test lib/kakaoSearchDiag.test.ts",
     "test:extract-job-writes": "npx tsx --test app/api/extract/_jobWrites.test.ts",
-    "test:map-gl-kill": "npx tsx --test lib/mapSurface/mapGlKillSwitch.test.ts app/api/admin/status/_mapGlMetrics.test.ts"
+    "test:map-gl-kill": "npx tsx --test lib/mapSurface/mapGlKillSwitch.test.ts app/api/admin/status/_mapGlMetrics.test.ts",
+    "test:reengage": "npx tsx --test lib/shareGuide.test.ts lib/weeklyNudge.test.ts app/api/cron/weekly-nudge/_select.test.ts"
   },
   "dependencies": {
     "@capacitor-firebase/messaging": "^8.2.0",

@@ -9265,3 +9265,23 @@ select:focus-visible {
 .transitRouteStopList li {
   padding: 1px 0;
 }
+
+/* First-save share guide — reuses .whatsNew* layout; keep-all + tip only */
+.shareGuideRoot {
+  z-index: 120000;
+}
+
+.shareGuideTitleKeep,
+.shareGuideBodyKeep {
+  word-break: keep-all;
+  overflow-wrap: break-word;
+}
+
+.shareGuideMoreTip {
+  margin: -4px 0 14px;
+  font-size: 13px;
+  line-height: 1.4;
+  color: #6b7390;
+  word-break: keep-all;
+  overflow-wrap: break-word;
+}

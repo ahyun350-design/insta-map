@@ -5,6 +5,7 @@ import { FirebaseMessaging } from "@capacitor-firebase/messaging";
 import { Capacitor } from "@capacitor/core";
 import { useEffect } from "react";
 import { supabase } from "./supabase";
+import { track } from "./track";
 
 /** 배지 API — 네이티브 플러그인에 포함, 일부 배포의 .d.ts에는 아직 없을 수 있음 */
 type FirebaseMessagingWithBadge = typeof FirebaseMessaging & {
@@ -78,8 +79,14 @@ export function usePushNotifications(userId: string | undefined) {
                 room_id?: string;
                 post_id?: string;
                 actor_username?: string;
+                campaign?: string;
               }
             | undefined;
+          if (data?.campaign) {
+            track("push_open", { campaign: String(data.campaign) });
+          } else if (data?.type) {
+            track("push_open", { campaign: String(data.type) });
+          }
           if (data?.type === "message" && data?.room_id) {
             window.location.href = `/?openChatRoom=${encodeURIComponent(data.room_id)}`;
           } else if ((data?.type === "like" || data?.type === "comment") && data?.post_id) {
@@ -92,6 +99,8 @@ export function usePushNotifications(userId: string | undefined) {
           } else if (data?.type === "extract_share_outcome") {
             // Quiet share outcomes — saved tab only; do not restore extract review
             window.location.href = "/?tab=saved&skipReview=1";
+          } else if (data?.type === "weekly_nudge") {
+            window.location.href = "/?tab=saved";
           }
         });
       } catch (e) {
