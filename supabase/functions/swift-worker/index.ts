@@ -1,4 +1,6 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
+import { buildFcmMessage } from "./build_fcm_message.ts";
+import { buildPushResultMeta, type PushResultMeta } from "./push_result_meta.ts";
 
 const FIREBASE_PROJECT_ID = Deno.env.get("FIREBASE_PROJECT_ID")!;
 const FIREBASE_CLIENT_EMAIL = Deno.env.get("FIREBASE_CLIENT_EMAIL")!;
@@ -53,30 +55,37 @@ async function getAccessToken(): Promise<string> {
   return data.access_token;
 }
 
-async function sendPush(token: string, title: string, body: string, data: Record<string, string>) {
+async function recordPushResult(userId: string | null, meta: PushResultMeta): Promise<void> {
+  try {
+    const body: Record<string, unknown> = {
+      event: "push_result",
+      meta,
+    };
+    if (userId) body.user_id = userId;
+    await fetch(`${SUPABASE_URL}/rest/v1/user_events`, {
+      method: "POST",
+      headers: {
+        apikey: SUPABASE_SERVICE_ROLE_KEY,
+        Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`,
+        "Content-Type": "application/json",
+        Prefer: "return=minimal",
+      },
+      body: JSON.stringify(body),
+    });
+  } catch (e) {
+    console.error("[push_result] record failed", e);
+  }
+}
+
+async function sendPush(
+  token: string,
+  title: string,
+  body: string,
+  data: Record<string, string>,
+): Promise<{ status: number; json: unknown }> {
   const accessToken = await getAccessToken();
-  const message = {
-    message: {
-      token,
-      notification: { title, body },
-      data,
-      apns: {
-        headers: {
-          "apns-priority": "10",
-          "apns-push-type": "alert",
-        },
-        payload: {
-          aps: {
-            sound: "default",
-            "mutable-content": 1,
-          },
-        },
-      },
-      android: {
-        priority: "HIGH",
-      },
-    },
-  };
+  const message = buildFcmMessage(token, title, body, data);
+  const pushType = data.type ?? "unknown";
   const resp = await fetch(
     `https://fcm.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/messages:send`,
     {
@@ -90,9 +99,11 @@ async function sendPush(token: string, title: string, body: string, data: Record
   );
   const respJson = await resp.json();
   if (resp.status !== 200) {
-    console.error("[FCM] error", resp.status, JSON.stringify(respJson));
+    console.error("[FCM] error", resp.status, JSON.stringify(respJson), pushType);
+  } else {
+    console.log("[FCM] ok", resp.status, pushType);
   }
-  return respJson;
+  return { status: resp.status, json: respJson };
 }
 
 Deno.serve(async (req) => {
@@ -122,7 +133,13 @@ Deno.serve(async (req) => {
         }
       );
       const rooms = await roomResp.json();
-      if (!rooms || rooms.length === 0) return new Response("no room", { status: 200 });
+      if (!rooms || rooms.length === 0) {
+        await recordPushResult(null, buildPushResultMeta({
+          notifType: "message",
+          skippedReason: "no_room",
+        }));
+        return new Response("no room", { status: 200 });
+      }
       const room = rooms[0];
       recipientId = room.user1_id === record.sender_id ? room.user2_id : room.user1_id;
 
@@ -165,15 +182,27 @@ Deno.serve(async (req) => {
       } else if (record.type === "extract_share_outcome") {
         const outcomeText = String(record.target_text || "").trim();
         if (!outcomeText) {
+          await recordPushResult(recipientId || null, buildPushResultMeta({
+            notifType: "extract_share_outcome",
+            skippedReason: "empty_outcome_text",
+          }));
           return new Response("skip notification type", { status: 200 });
         }
         title = "장소 추출";
         body = outcomeText;
         pushData = { type: "extract_share_outcome" };
       } else {
+        await recordPushResult(recipientId || null, buildPushResultMeta({
+          notifType: String(record.type || "unknown"),
+          skippedReason: "skip_notification_type",
+        }));
         return new Response("skip notification type", { status: 200 });
       }
     } else {
+      await recordPushResult(null, buildPushResultMeta({
+        notifType: null,
+        skippedReason: "unknown_table",
+      }));
       return new Response("unknown table", { status: 200 });
     }
 
@@ -188,11 +217,26 @@ Deno.serve(async (req) => {
     );
     const users = await userResp.json();
     const fcmToken = users?.[0]?.fcm_token;
+    const notifType = pushData.type ?? "unknown";
 
-    if (!fcmToken) return new Response("no token", { status: 200 });
+    if (!fcmToken) {
+      await recordPushResult(recipientId || null, buildPushResultMeta({
+        notifType,
+        skippedReason: "no_token",
+      }));
+      return new Response("no token", { status: 200 });
+    }
 
     const result = await sendPush(fcmToken, title, body, pushData);
-    return new Response(JSON.stringify(result), {
+    await recordPushResult(
+      recipientId || null,
+      buildPushResultMeta({
+        notifType,
+        fcmStatus: result.status,
+        fcmResponseJson: result.json,
+      }),
+    );
+    return new Response(JSON.stringify(result.json), {
       status: 200,
       headers: { "Content-Type": "application/json" },
     });
