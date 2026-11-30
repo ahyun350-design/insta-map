@@ -4,6 +4,7 @@
 import { test, expect } from "@playwright/test";
 import fs from "node:fs";
 import path from "node:path";
+import { withMapPreviewE2e } from "./helpers/mapPreviewE2e";
 
 const OUT = path.join(process.cwd(), "e2e/artifacts/reengage");
 
@@ -14,7 +15,7 @@ test.use({
 test("reengage share guide open + dismissed shots", async ({ page }) => {
   fs.mkdirSync(OUT, { recursive: true });
 
-  await page.goto("/reengage-preview", {
+  await page.goto(withMapPreviewE2e("/reengage-preview"), {
     waitUntil: "domcontentloaded",
     timeout: 60_000,
   });

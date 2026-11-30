@@ -1,32 +1,43 @@
-"use client";
+import type { Metadata, Viewport } from "next";
+import MapPreviewAccessGate from "@/components/MapPreviewAccessGate";
+import { isMapPreviewE2eTokenValid } from "@/lib/mapPreviewAccess";
+import ReengagePreviewClient from "./ReengagePreviewClient";
 
-import { useState } from "react";
-import { ShareGuideCard } from "@/components/ShareGuideCard";
+export const metadata: Metadata = {
+  title: "핀맵 리인게이지 미리보기",
+  description: "Share guide visual QA only",
+  robots: {
+    index: false,
+    follow: false,
+    googleBot: { index: false, follow: false },
+  },
+};
+
+export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
+  maximumScale: 1,
+  userScalable: false,
+  viewportFit: "cover",
+  themeColor: "#1a2a7a",
+};
+
+type PageProps = {
+  searchParams?: Promise<Record<string, string | string[] | undefined>>;
+};
 
 /**
- * Visual QA only — share guide card at phone viewport (e2e/artifacts/reengage).
+ * Production: admin session or ?e2e= token only (same gate as /map-preview).
  */
-export default function ReengagePreviewPage() {
-  const [open, setOpen] = useState(true);
+export default async function ReengagePreviewPage({ searchParams }: PageProps) {
+  const sp = (await searchParams) ?? {};
+  const raw = sp.e2e;
+  const e2eParam = Array.isArray(raw) ? raw[0] : raw;
+  const e2eGranted = isMapPreviewE2eTokenValid(e2eParam);
 
   return (
-    <main
-      data-testid="reengage-preview"
-      style={{
-        minHeight: "100dvh",
-        background:
-          "linear-gradient(180deg, #dfe6f5 0%, #f4f6fb 45%, #eef1f8 100%)",
-        fontFamily:
-          'ui-sans-serif, system-ui, -apple-system, "Apple SD Gothic Neo", sans-serif',
-      }}
-    >
-      <div style={{ padding: 24, color: "#1a2a7a", fontWeight: 700 }}>
-        핀맵 · 저장 탭
-      </div>
-      <div style={{ padding: "0 24px", color: "#6b7390", fontSize: 14 }}>
-        {open ? "안내 카드 표시 중" : "안내 카드를 닫았습니다"}
-      </div>
-      {open ? <ShareGuideCard onDismiss={() => setOpen(false)} /> : null}
-    </main>
+    <MapPreviewAccessGate e2eGranted={e2eGranted}>
+      <ReengagePreviewClient />
+    </MapPreviewAccessGate>
   );
 }
