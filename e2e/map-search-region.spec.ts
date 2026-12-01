@@ -43,7 +43,7 @@ test("region search: 대부도 top-1 in-region; query stays until ×", async ({ 
   const token = computeMapPreviewE2eToken();
   for (const p of [
     "**/api/admin/map-place",
-    "**/api/admin/map-search",
+    "**/api/admin/map-search", "**/api/admin/map-search-kf",
     "**/api/admin/map-geocode",
     "**/api/admin/map-kakao-search",
   ]) {

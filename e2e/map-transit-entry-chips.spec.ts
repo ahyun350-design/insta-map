@@ -137,7 +137,7 @@ test("entry-chips: before/after chrome + transit from directions", async ({ brow
     await suppressCoachmarks(context);
     const page = await context.newPage();
     const token = computeMapPreviewE2eToken();
-    for (const p of ["**/api/admin/map-place", "**/api/admin/map-search", "**/api/admin/map-geocode"]) {
+    for (const p of ["**/api/admin/map-place", "**/api/admin/map-search", "**/api/admin/map-search-kf", "**/api/admin/map-geocode"]) {
       await page.route(p, (route) =>
         route.continue({ headers: { ...route.request().headers(), "x-pindmap-e2e": token } }),
       );
@@ -166,7 +166,7 @@ test("entry-chips: before/after chrome + transit from directions", async ({ brow
     await suppressCoachmarks(context);
     const page = await context.newPage();
     const token = computeMapPreviewE2eToken();
-    for (const p of ["**/api/admin/map-place", "**/api/admin/map-search", "**/api/admin/map-geocode"]) {
+    for (const p of ["**/api/admin/map-place", "**/api/admin/map-search", "**/api/admin/map-search-kf", "**/api/admin/map-geocode"]) {
       await page.route(p, (route) =>
         route.continue({ headers: { ...route.request().headers(), "x-pindmap-e2e": token } }),
       );

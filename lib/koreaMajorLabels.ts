@@ -194,6 +194,11 @@ export const KOREA_MAJOR_LABELS: readonly KoreaMajorLabel[] = [
   ...MOUNTAINS,
 ];
 
+/** Landmark (+ palace / tower) names for typo suggestion — not 동·산. */
+export function koreaFamousLandmarkNames(): string[] {
+  return LANDMARKS.map((l) => l.name);
+}
+
 export function koreaMajorLabelsGeoJson() {
   // Inclusion + 300m → keep longer name (e.g. 공덕동 over 공덕 near same point).
   const deduped = dedupeNamedPointsByInclusion(

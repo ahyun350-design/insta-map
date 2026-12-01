@@ -11,6 +11,8 @@ export type MapSearchPlaceResult = {
   address_name?: string;
   y?: string | number;
   x?: string | number;
+  /** PinMap saver count for list badge. */
+  pinSaveCount?: number | null;
 };
 
 type Props = {
@@ -39,6 +41,12 @@ type Props = {
   resultsInAccuracyOrder?: boolean;
   /** Search still running: open right away with a "검색 중" line under any rows so far. */
   loading?: boolean;
+  /**
+   * Typo correction tip: "'스타벅스'(으)로 검색한 결과예요 · '스타벅수'로 검색"
+   * Button re-runs the original query without correction.
+   */
+  typoCorrection?: { original: string; corrected: string } | null;
+  onSearchOriginalQuery?: (original: string) => void;
 };
 
 function distanceMeters(lat1: number, lng1: number, lat2: number, lng2: number): number {
@@ -82,6 +90,8 @@ export function MapSearchResultsSheet({
   sortOrigin,
   resultsInAccuracyOrder = false,
   loading = false,
+  typoCorrection = null,
+  onSearchOriginalQuery,
 }: Props) {
   const [expanded, setExpanded] = useState(false);
   const shownResults = useMemo(
@@ -187,8 +197,16 @@ export function MapSearchResultsSheet({
         onPointerCancel={onHandlePointerUp}
       >
         <h2 className="mapSearchResultsSheetTitle">
-          <span className="mapSearchResultsSheetQuery">{queryLabel}</span>{" "}
-          {loading && results.length === 0 ? "검색 중…" : `검색 결과 ${results.length}개`}
+          <span className="mapSearchResultsSheetQuery">{queryLabel}</span>
+          <span className="mapSearchResultsSheetCount">
+            {loading && results.length === 0 ? (
+              "검색 중…"
+            ) : (
+              <>
+                검색 결과 <span className="mapSearchResultsSheetCountNum">{results.length}개</span>
+              </>
+            )}
+          </span>
         </h2>
         {onSortModeChange && sortMode && !sortHidden ? (
           <div
@@ -215,6 +233,23 @@ export function MapSearchResultsSheet({
           ✕
         </button>
       </div>
+      {typoCorrection && onSearchOriginalQuery ? (
+        <p className="mapSearchResultsSheetTypoTip" data-testid="map-search-typo-tip" role="status">
+          <span>
+            &apos;{typoCorrection.corrected}&apos;(으)로 검색한 결과예요
+          </span>
+          <span className="mapSearchResultsSheetTypoSep" aria-hidden>
+            ·
+          </span>
+          <button
+            type="button"
+            className="mapSearchResultsSheetTypoBtn"
+            onClick={() => onSearchOriginalQuery(typoCorrection.original)}
+          >
+            &apos;{typoCorrection.original}&apos;로 검색
+          </button>
+        </p>
+      ) : null}
 
       <ul className="mapSearchResultsSheetList">
         {shownResults.map((place) => {
@@ -247,6 +282,11 @@ export function MapSearchResultsSheet({
                   <p className="mapSearchResultsSheetItemName">{place.place_name}</p>
                   {address ? <p className="mapSearchResultsSheetItemAddress">{address}</p> : null}
                   {categoryPath && <p className="mapSearchResultsSheetItemCategory">{categoryPath}</p>}
+                  {typeof place.pinSaveCount === "number" && place.pinSaveCount > 0 ? (
+                    <p className="mapSearchResultsSheetItemBadge" data-testid="map-search-pin-saves">
+                      핀맵 {place.pinSaveCount}명 저장
+                    </p>
+                  ) : null}
                 </div>
                 {distanceLabel && <span className="mapSearchResultsSheetItemDistance">{distanceLabel}</span>}
               </button>

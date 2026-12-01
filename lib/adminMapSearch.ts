@@ -29,6 +29,8 @@ export type OurPlaceHit = {
   /** Station only: line refs + primary colour (from korea-station-labels). */
   lines?: string[];
   lineColour?: string | null;
+  /** Distinct PindMap savers (name + ≤100m); search badge only. */
+  pinSaveCount?: number | null;
 };
 
 export type OurAddressHit = {
@@ -50,6 +52,8 @@ export type KakaoKeywordHit = {
   placeUrl: string | null;
   lat: number;
   lng: number;
+  /** Distinct PindMap savers matched name + ≤100m (badge only). */
+  pinSaveCount?: number | null;
 };
 
 export type OurHit = OurPlaceHit | OurAddressHit | KakaoKeywordHit;
@@ -65,6 +69,38 @@ export type MapSearchApiResponse = {
     /** "이디야 강남": the 동·역·구 point the query names (distance origin for ranking). */
     anchor?: { lat: number; lng: number } | null;
   };
+};
+
+/** Kakao-first admin search response (map-search-kf). */
+export type MapSearchKfApiResponse = {
+  hits: OurHit[];
+  diag: {
+    ms: number;
+    dbMs: number | null;
+    kakaoMs: number | null;
+    kakaoCalls: number;
+    dbError: string | null;
+    kakaoError: string | null;
+    fallback: boolean;
+    fallbackReason: string | null;
+    /** Region/station bias used for ranking + camera (token/source when resolved). */
+    anchor?: {
+      lat: number;
+      lng: number;
+      token?: string;
+      source?: string;
+    } | null;
+    /** Present when Kakao was empty and we re-searched a famous-name typo fix. */
+    typoCorrection?: { original: string; corrected: string } | null;
+  };
+};
+
+/** Resolved catalog anchor for map-search-kf. */
+export type MapSearchAnchor = {
+  lat: number;
+  lng: number;
+  token: string;
+  source: string;
 };
 
 export type MapKakaoSearchApiResponse = {
@@ -85,6 +121,8 @@ export type AdminSearchRow = {
   x?: string;
   /** Our place / address hit (Kakao rows have none). */
   _pindHit?: OurPlaceHit | OurAddressHit;
+  /** PinMap saver count for list badge ("핀맵 N명 저장"). */
+  pinSaveCount?: number | null;
 };
 
 export const SUGGEST_LIMIT = 8;
@@ -192,6 +230,7 @@ export function toSearchRow(hit: OurHit): AdminSearchRow {
       place_url: hit.placeUrl ?? "",
       y: String(hit.lat),
       x: String(hit.lng),
+      pinSaveCount: hit.pinSaveCount ?? null,
     };
   }
   if (hit.kind === "address") {
@@ -213,6 +252,7 @@ export function toSearchRow(hit: OurHit): AdminSearchRow {
     y: String(hit.lat),
     x: String(hit.lng),
     _pindHit: hit,
+    pinSaveCount: hit.pinSaveCount ?? null,
   };
 }
 
@@ -527,20 +567,48 @@ export function isRegionToken(tok: string): boolean {
   if (t.length < 2) return false;
   if (WELL_KNOWN_REGION_TOKENS.has(t)) return true;
   // 행정구역 접미 (로·길은 도로명이라 제외). "대부도" 등 …도 섬·광역도.
+  // Note: "…역" is not a region token here — peelBranchPointToken / areaAnchor
+  // resolve subway stations via the station catalog (avoids 강남→강남구).
   if (/[시구군동읍면리]$/.test(t)) return true;
   if (/도$/.test(t) && t.length >= 3) return true;
   return false;
 }
 
 /**
+ * "강남역점" / "성수점" / "홍대입구역점" → region·station base without trailing 점.
+ * Skips 본점·지점. Null when not a branch-point token.
+ */
+export function peelBranchPointToken(tok: string): string | null {
+  const t = tok.trim();
+  if (t.length < 3 || !t.endsWith("점")) return null;
+  if (t === "본점" || t === "지점") return null;
+  const base = t.slice(0, -1);
+  if (base.length < 2) return null;
+  if (isRegionToken(base)) return base;
+  // Subway branch: 강남역점 / 홍대입구역점 → keep "…역" for station catalog.
+  if (/역$/.test(base) && base.length >= 3) return base;
+  // Nickname without 동/역 suffix still counts when well-known after peel (성수점→성수).
+  const noStation = /역$/.test(base) && base.length > 2 ? base.slice(0, -1) : base;
+  if (isRegionToken(noStation)) return base;
+  return null;
+}
+
+/**
  * Split "대부도 석화구이 소머리국밥" → region [대부도] + name [석화구이, 소머리국밥].
+ * "스타벅스 강남역점" → region [강남역] + name [스타벅스] (점 peeled).
  * Single-token queries stay as name only (동·구 alone still search the catalog as a name).
  */
 export function parseRegionNameQuery(query: string): { regionTokens: string[]; nameTokens: string[] } {
   const words = query.trim().replace(/\s+/g, " ").split(" ").filter(Boolean);
   if (words.length < 2) return { regionTokens: [], nameTokens: words };
-  const regionTokens = words.filter(isRegionToken);
-  const nameTokens = words.filter((w) => !isRegionToken(w));
+  const regionTokens: string[] = [];
+  const nameTokens: string[] = [];
+  for (const w of words) {
+    const peeled = peelBranchPointToken(w);
+    if (peeled) regionTokens.push(peeled);
+    else if (isRegionToken(w)) regionTokens.push(w);
+    else nameTokens.push(w);
+  }
   if (!regionTokens.length || !nameTokens.length) {
     return { regionTokens: [], nameTokens: words };
   }

@@ -280,7 +280,7 @@ test("map transit: list → select fit → no results (mock only)", async ({ bro
   const token = computeMapPreviewE2eToken();
   const withE2e = (route: Parameters<Parameters<Page["route"]>[1]>[0]) =>
     route.continue({ headers: { ...route.request().headers(), "x-pindmap-e2e": token } });
-  for (const p of ["**/api/admin/map-place", "**/api/admin/map-search", "**/api/admin/map-geocode"]) {
+  for (const p of ["**/api/admin/map-place", "**/api/admin/map-search", "**/api/admin/map-search-kf", "**/api/admin/map-geocode"]) {
     await page.route(p, withE2e);
   }
 
