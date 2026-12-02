@@ -30,6 +30,7 @@ import {
   emptySearchKfMetrics,
   type SearchKfStatusMetrics,
 } from "./_searchKfMetrics";
+import { readUserSearchKfKakaoDay } from "@/lib/userSearchKfKakaoDay";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -74,6 +75,8 @@ type AdminStatusBody = {
   mapGl?: MapGlStatusMetrics;
   /** Admin Kakao-first search fallback rate (7d) */
   searchKf?: SearchKfStatusMetrics;
+  /** Anonymous user KF Kakao REST calls today (UTC day; no user/query). */
+  userSearchKfKakaoCallsToday?: number;
   timings?: Record<string, number>;
   cached?: boolean;
 };
@@ -420,12 +423,19 @@ export async function GET(req: Request) {
     const tSearchKf = Date.now();
     const searchKf = await loadSearchKfMetrics(admin);
     timings.search_kf_ms = Date.now() - tSearchKf;
+    let userSearchKfKakaoCallsToday = 0;
+    try {
+      userSearchKfKakaoCallsToday = (await readUserSearchKfKakaoDay()).calls;
+    } catch (e) {
+      console.error("[admin/status] userSearchKf kakao day", e);
+    }
     const withWarn: AdminStatusBody = {
       ...body,
       pipelineWarn,
       recentFailTop3,
       mapGl,
       searchKf,
+      userSearchKfKakaoCallsToday,
       shareSaveUsers7d,
       shareExtAuthFail7dByReason: shareExtAuth.byReason,
       shareExtAuthFail7dSummary: shareExtAuth.summary,

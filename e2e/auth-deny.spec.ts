@@ -19,6 +19,7 @@ const UNAUTH_CASES: DenyCase[] = [
   { name: "places/upsert", method: "POST", url: "/api/places/upsert", data: { id: "e2e-auth-deny", name: "x", category: "카페" } },
   { name: "search", method: "GET", url: "/api/search?query=test" },
   { name: "kakao-keyword", method: "GET", url: "/api/kakao-keyword?query=test" },
+  { name: "map-search", method: "POST", url: "/api/map/search", data: { q: "강남역" } },
   {
     name: "directions",
     method: "POST",
