@@ -35,7 +35,7 @@ export async function POST(req: Request) {
   const q = typeof body.q === "string" ? body.q.replace(/\s+/g, " ").trim().slice(0, QUERY_MAX_LEN) : "";
   const lat = Number(body.lat);
   const lng = Number(body.lng);
-  if (q.length < 2) {
+  if (q.length < 1) {
     return NextResponse.json({ error: "bad_input" }, { status: 400 });
   }
   const key = process.env.KAKAO_REST_API_KEY?.trim();

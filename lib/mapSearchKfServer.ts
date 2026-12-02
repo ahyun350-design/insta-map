@@ -38,10 +38,13 @@ import {
   classifyKakaoFailure,
   countHitsWithinAnchor,
   fallbackRankedHits,
+  isChoseongOnlyQuery,
+  isNonsenseRepeatQuery,
   mergeKakaoFirst,
   mergeKakaoHitsUnique,
   resolveSearchBias,
   stripBranchPointSuffixes,
+  suggestChoseongExpansion,
   suggestFamousTypoCorrection,
 } from "@/lib/adminMapSearchKf";
 import type { SavedPlaceLite } from "@/lib/mapPlaceMatch";
@@ -478,7 +481,7 @@ export async function runMapSearchKf(input: RunMapSearchKfInput): Promise<RunMap
   const myLng = Number(input.myLng);
   const limit = Math.max(1, Math.min(30, Number(input.limit) || RESULT_LIMIT));
   const skipTypoCorrection = input.skipTypoCorrection === true;
-  if (q.length < 2) {
+  if (q.length < 1) {
     return { ok: false, error: "bad_input" };
   }
 
@@ -488,6 +491,28 @@ export async function runMapSearchKf(input: RunMapSearchKfInput): Promise<RunMap
   const myLocation = Number.isFinite(myLat) && Number.isFinite(myLng) ? { lat: myLat, lng: myLng } : null;
   const bias = resolveSearchBias(mapCenter, myLocation);
   const biasPoint = bias.source === "none" ? null : { lat: bias.lat, lng: bias.lng };
+
+  // —— Nonsense / repeated mash → 0 hits (no Kakao) ——
+  if (isNonsenseRepeatQuery(q)) {
+    return {
+      ok: true,
+      data: {
+        hits: [],
+        diag: {
+          ms: Date.now() - t0,
+          dbMs: 0,
+          kakaoMs: null,
+          kakaoCalls: 0,
+          dbError: null,
+          kakaoError: null,
+          fallback: false,
+          fallbackReason: null,
+          anchor: null,
+          typoCorrection: null,
+        },
+      },
+    };
+  }
 
   // —— Address path: same as /map-search (juso → Kakao address, our places) ——
   if (looksLikeAddressQuery(q)) {
@@ -531,28 +556,41 @@ export async function runMapSearchKf(input: RunMapSearchKfInput): Promise<RunMap
     .trim()
     .split(/\s+/)
     .some((w) => peelBranchPointToken(w) != null);
+  // Region+name without 점: areaAnchor still runs for merge origin / reorder;
+  // Kakao x/y stays on map bias (oracle-comparable). "…점" keeps anchor bias + refill.
   // Reserve 1 Kakao call for branch refill ("…점" → stripped) when <3 within 1km.
   const firstKakaoBudget = branchPoint ? 1 : KAKAO_KF_MAX_CALLS;
 
-  const anchorP = areaAnchor(admin, q, mapCenter);
-  // Branch-point: resolve anchor first so Kakao bias / refill use it.
+  // Choseong-only: expand to a catalog/chain name before Kakao (counts as the search query).
+  let searchQ = q;
+  let typoCorrection: { original: string; corrected: string } | null = null;
+  let choseongExpanded: string | null = null;
+  if (!skipTypoCorrection && isChoseongOnlyQuery(q)) {
+    const expanded = suggestChoseongExpansion(q);
+    if (expanded && expanded !== q) {
+      searchQ = expanded;
+      choseongExpanded = expanded;
+    }
+  }
+
+  const anchorP = areaAnchor(admin, searchQ, mapCenter);
+  // "…점": anchor-first Kakao bias + refill. Plain region+name keeps map bias
+  // (oracle-stable) while still resolving anchor for merge/RPC center.
   const anchor = branchPoint ? await anchorP : null;
   const kakaoBias =
     branchPoint && anchor ? { lat: anchor.lat, lng: anchor.lng } : biasPoint;
-  const kakaoP = kakaoKeywordSearch(q, kakaoBias, firstKakaoBudget);
-
+  const kakaoP = kakaoKeywordSearch(searchQ, kakaoBias, firstKakaoBudget);
   const anchorResolved = branchPoint ? anchor : await anchorP;
   const rpcCenter = anchorResolved ?? biasPoint ?? mapCenter;
-  const [kakao0, ours] = await Promise.all([kakaoP, fetchOurPlaces(admin, q, rpcCenter)]);
+  const rpcQuery = searchQ;
+  const [kakao0, ours] = await Promise.all([kakaoP, fetchOurPlaces(admin, rpcQuery, rpcCenter)]);
 
   let kakao = kakao0;
-  let searchQ = q;
-  let typoCorrection: { original: string; corrected: string } | null = null;
 
   const failReason = classifyKakaoFailure(kakao.error, kakao.timedOut || kakao.ms > KAKAO_KF_TIMEOUT_MS);
   if (failReason) {
     const origin = anchorResolved ?? biasPoint;
-    const hits = fallbackRankedHits(ours.places, q, origin, limit);
+    const hits = fallbackRankedHits(ours.places, searchQ, origin, limit);
     return {
       ok: true,
       data: {
@@ -573,11 +611,17 @@ export async function runMapSearchKf(input: RunMapSearchKfInput): Promise<RunMap
     };
   }
 
+  // Choseong expand succeeded with Kakao hits → reuse typo banner.
+  if (choseongExpanded && kakao.hits.length > 0) {
+    typoCorrection = { original: q, corrected: choseongExpanded };
+  }
+
   // Kakao success with 0 hits → optional famous-name typo re-search (remaining call budget).
-  if (!skipTypoCorrection && kakao.hits.length === 0) {
+  // Skip when choseong already consumed the primary query (avoid double reinterpret).
+  if (!skipTypoCorrection && !choseongExpanded && kakao.hits.length === 0) {
     const remaining = KAKAO_KF_MAX_CALLS - kakao.calls;
-    const suggestion = remaining > 0 ? suggestFamousTypoCorrection(q, ours.places) : null;
-    if (suggestion && suggestion !== q) {
+    const suggestion = remaining > 0 ? suggestFamousTypoCorrection(searchQ, ours.places) : null;
+    if (suggestion && suggestion !== searchQ) {
       const retry = await kakaoKeywordSearch(suggestion, kakaoBias ?? biasPoint, remaining);
       kakao = {
         hits: retry.hits,
@@ -598,8 +642,8 @@ export async function runMapSearchKf(input: RunMapSearchKfInput): Promise<RunMap
   if (branchPoint && anchorResolved && kakao.hits.length > 0) {
     const nearN = countHitsWithinAnchor(kakao.hits, anchorResolved, STATION_BRANCH_NEAR_M);
     const remaining = KAKAO_KF_MAX_CALLS - kakao.calls;
-    const stripped = stripBranchPointSuffixes(q);
-    if (nearN < 3 && remaining > 0 && stripped && stripped !== q) {
+    const stripped = stripBranchPointSuffixes(searchQ);
+    if (nearN < 3 && remaining > 0 && stripped && stripped !== searchQ) {
       const refillBias = { lat: anchorResolved.lat, lng: anchorResolved.lng };
       const refill = await kakaoKeywordSearch(stripped, refillBias, remaining);
       if (!refill.error && refill.hits.length) {
