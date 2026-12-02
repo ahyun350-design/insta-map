@@ -184,6 +184,8 @@ type AdminStatusPayload = {
     fallback7d: number;
     fallbackRate7d: number | null;
   };
+  /** Anonymous user KF Kakao REST calls today (UTC). */
+  userSearchKfKakaoCallsToday?: number;
 };
 
 function formatAdminHoursAgo(iso: string | null): string {
@@ -345,6 +347,16 @@ import {
   rankKakaoPlaceSearchResults,
   shouldApplyDestinationSearchRanking,
 } from "@/lib/mapSearchRank";
+import {
+  USER_SEARCH_KF_CLIENT_TIMEOUT_MS,
+  userHitToNativeKakaoPlace,
+  userHitsToKakaoPlaces,
+  type UserSearchKfApiResponse,
+} from "@/lib/userSearchKf";
+import {
+  isUserSearchKfEnabled,
+  refreshUserSearchKfFlag,
+} from "@/lib/userSearchKfFlag";
 import { MapResearchAreaButton } from "@/components/MapResearchAreaButton";
 import { Coachmark } from "@/components/Coachmark";
 import { nextCoachToShow, setCoachSeen, COACHMARK_DEFS } from "@/lib/coachmarks";
@@ -3111,6 +3123,53 @@ function HomePageContent() {
     }
   };
 
+  /** General-user Kakao-first route (flag on). null → caller falls back to Places. */
+  const fetchUserKfSearch = useCallback(
+    async (
+      q: string,
+      limit: number,
+      center: { lat: number; lng: number } | null,
+      opts?: { skipTypoCorrection?: boolean },
+    ): Promise<UserSearchKfApiResponse | null> => {
+      try {
+        const {
+          data: { session },
+        } = await supabase.auth.getSession();
+        if (!session?.access_token) return null;
+        const my = myLocationLatLngRef.current;
+        const ac = new AbortController();
+        const timer = window.setTimeout(() => ac.abort(), USER_SEARCH_KF_CLIENT_TIMEOUT_MS);
+        try {
+          const res = await fetch("/api/map/search", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${session.access_token}`,
+            },
+            body: JSON.stringify({
+              q,
+              lat: center?.lat ?? null,
+              lng: center?.lng ?? null,
+              myLat: my?.lat ?? null,
+              myLng: my?.lng ?? null,
+              limit,
+              skipTypoCorrection: opts?.skipTypoCorrection === true,
+            }),
+            signal: ac.signal,
+          });
+          if (!res.ok) return null;
+          const data = (await res.json()) as UserSearchKfApiResponse;
+          return Array.isArray(data.hits) ? data : null;
+        } finally {
+          window.clearTimeout(timer);
+        }
+      } catch {
+        return null;
+      }
+    },
+    [],
+  );
+
   const runFullscreenNativeSearch = useCallback(async (
     query: string,
     biasCenter?: { lat: number; lng: number },
@@ -3130,7 +3189,6 @@ function HomePageContent() {
         return;
       }
       lastFullscreenQueryRef.current = trimmed;
-      if (!window.kakao?.maps) return;
 
       const isResearchSearch = Boolean(
         biasCenter &&
@@ -3163,6 +3221,119 @@ function HomePageContent() {
         }
       }
 
+      const applyNativeSearchPlaces = async (data: any[]) => {
+        if (!data?.length) {
+          searchPinPlaceByIdRef.current.clear();
+          lastFullscreenSearchMarkersRef.current = [];
+          lastFullscreenSearchResultsRef.current = [];
+          await updateFullscreenNativeMarkers(
+            { markers: [], clearPrefix: "search-" },
+            { silent: false },
+          );
+          await clearFullscreenNativeSearchResults({ silent: false });
+          return;
+        }
+
+        searchPinPlaceByIdRef.current.clear();
+        const markers = data.slice(0, 15).flatMap((place, index) => {
+          const lat = Number(place.y);
+          const lng = Number(place.x);
+          if (!Number.isFinite(lat) || !Number.isFinite(lng)) return [];
+          searchPinPlaceByIdRef.current.set(`search-${index}`, place);
+          const sheetCandidate = {
+            place_name: String(place.place_name ?? ""),
+            road_address_name: String(place.road_address_name || place.address_name || ""),
+            address_name: String(place.address_name || ""),
+            y: place.y,
+            x: place.x,
+          };
+          const isSaved = savedPlacesRef.current.some(
+            (p) =>
+              p.name.trim() === sheetCandidate.place_name.trim() &&
+              p.address.trim() === sheetCandidate.road_address_name.trim(),
+          );
+          const { photos, postCount, photoPostIds } = getMarkerPhotoMetaForKakaoPlace(
+            feedPostsRef.current,
+            place,
+          );
+          return [{
+            id: `search-${index}`,
+            lat,
+            lng,
+            title: String(place.place_name ?? ""),
+            address: String(place.road_address_name || place.address_name || ""),
+            category: typeof place.category_name === "string" ? place.category_name : undefined,
+            isSaved,
+            ...(photos.length > 0 ? { photos } : {}),
+            ...(postCount > 0 ? { postCount } : {}),
+            ...(photoPostIds.length > 0 ? { photoPostIds } : {}),
+          }];
+        });
+
+        const searchResults = markers.map((marker) => ({
+          id: marker.id,
+          name: marker.title ?? "",
+          address: marker.address ?? "",
+          lat: marker.lat,
+          lng: marker.lng,
+          category: undefined as string | undefined,
+        }));
+
+        if (markers.length === 0) {
+          searchPinPlaceByIdRef.current.clear();
+          lastFullscreenSearchMarkersRef.current = [];
+          lastFullscreenSearchResultsRef.current = [];
+          await updateFullscreenNativeMarkers(
+            { markers: [], clearPrefix: "search-" },
+            { silent: false },
+          );
+          await clearFullscreenNativeSearchResults({ silent: false });
+          return;
+        }
+
+        await setFullscreenNativeSearchResults(
+          { results: searchResults },
+          { silent: false },
+        );
+
+        await updateFullscreenNativeMarkers(
+          { markers, clearPrefix: "search-" },
+          { silent: false },
+        );
+
+        lastFullscreenSearchMarkersRef.current = markers;
+        lastFullscreenSearchResultsRef.current = searchResults;
+
+        const searchCamera = computeFullscreenNativeSearchCamera(
+          markers.map((marker) => ({ lat: marker.lat, lng: marker.lng })),
+          { preserveView: isResearchSearch },
+        );
+        if (searchCamera) {
+          lastFullscreenNativeCameraRef.current = searchCamera;
+          await setFullscreenNativeCamera({
+            lat: searchCamera.lat,
+            lng: searchCamera.lng,
+            zoom: searchCamera.zoom,
+            animated: true,
+          });
+        }
+      };
+
+      // Flag on: fetch via user KF; keep native marker/result payload shape identical.
+      if (isUserSearchKfEnabled()) {
+        const kf = await fetchUserKfSearch(trimmed, 15, { lat: biasLat, lng: biasLng });
+        if (kf) {
+          const places = kf.hits
+            .map((hit, index) => userHitToNativeKakaoPlace(hit, index))
+            .filter((p): p is Record<string, unknown> => p != null);
+          await applyNativeSearchPlaces(places);
+          return;
+        }
+        // fail/429/timeout → legacy Places below
+      }
+
+      if (!window.kakao?.maps) return;
+
       const ps = new window.kakao.maps.services.Places();
       // Native Kakao fullscreen: keep DISTANCE bias (general users). Destination
       // ACCURACY ranking is MapLibre-expanded only — see mapSearchRank gate.
@@ -3178,102 +3349,11 @@ function HomePageContent() {
           void (async () => {
             try {
               if (st !== window.kakao.maps.services.Status.OK || !data?.length) {
-                searchPinPlaceByIdRef.current.clear();
-                lastFullscreenSearchMarkersRef.current = [];
-                lastFullscreenSearchResultsRef.current = [];
-                await updateFullscreenNativeMarkers(
-                  { markers: [], clearPrefix: "search-" },
-                  { silent: false },
-                );
-                await clearFullscreenNativeSearchResults({ silent: false });
+                await applyNativeSearchPlaces([]);
                 resolve();
                 return;
               }
-
-              searchPinPlaceByIdRef.current.clear();
-              const markers = data.slice(0, 15).flatMap((place, index) => {
-                const lat = Number(place.y);
-                const lng = Number(place.x);
-                if (!Number.isFinite(lat) || !Number.isFinite(lng)) return [];
-                searchPinPlaceByIdRef.current.set(`search-${index}`, place);
-                const sheetCandidate = {
-                  place_name: String(place.place_name ?? ""),
-                  road_address_name: String(place.road_address_name || place.address_name || ""),
-                  address_name: String(place.address_name || ""),
-                  y: place.y,
-                  x: place.x,
-                };
-                const isSaved = savedPlacesRef.current.some(
-                  (p) =>
-                    p.name.trim() === sheetCandidate.place_name.trim() &&
-                    p.address.trim() === sheetCandidate.road_address_name.trim(),
-                );
-                const { photos, postCount, photoPostIds } = getMarkerPhotoMetaForKakaoPlace(
-                  feedPostsRef.current,
-                  place,
-                );
-                return [{
-                  id: `search-${index}`,
-                  lat,
-                  lng,
-                  title: String(place.place_name ?? ""),
-                  address: String(place.road_address_name || place.address_name || ""),
-                  category: typeof place.category_name === "string" ? place.category_name : undefined,
-                  isSaved,
-                  ...(photos.length > 0 ? { photos } : {}),
-                  ...(postCount > 0 ? { postCount } : {}),
-                  ...(photoPostIds.length > 0 ? { photoPostIds } : {}),
-                }];
-              });
-
-              const searchResults = markers.map((marker) => ({
-                id: marker.id,
-                name: marker.title ?? "",
-                address: marker.address ?? "",
-                lat: marker.lat,
-                lng: marker.lng,
-                category: undefined as string | undefined,
-              }));
-
-              if (markers.length === 0) {
-                searchPinPlaceByIdRef.current.clear();
-                lastFullscreenSearchMarkersRef.current = [];
-                lastFullscreenSearchResultsRef.current = [];
-                await updateFullscreenNativeMarkers(
-                  { markers: [], clearPrefix: "search-" },
-                  { silent: false },
-                );
-                await clearFullscreenNativeSearchResults({ silent: false });
-                resolve();
-                return;
-              }
-
-              await setFullscreenNativeSearchResults(
-                { results: searchResults },
-                { silent: false },
-              );
-
-              await updateFullscreenNativeMarkers(
-                { markers, clearPrefix: "search-" },
-                { silent: false },
-              );
-
-              lastFullscreenSearchMarkersRef.current = markers;
-              lastFullscreenSearchResultsRef.current = searchResults;
-
-              const searchCamera = computeFullscreenNativeSearchCamera(
-                markers.map((marker) => ({ lat: marker.lat, lng: marker.lng })),
-                { preserveView: isResearchSearch },
-              );
-              if (searchCamera) {
-                lastFullscreenNativeCameraRef.current = searchCamera;
-                await setFullscreenNativeCamera({
-                  lat: searchCamera.lat,
-                  lng: searchCamera.lng,
-                  zoom: searchCamera.zoom,
-                  animated: true,
-                });
-              }
+              await applyNativeSearchPlaces(data);
             } catch (err) {
               console.error("[fullscreen] search post-process failed", err);
             }
@@ -3284,7 +3364,7 @@ function HomePageContent() {
     } catch (err) {
       console.error("[fullscreen] search failed", err);
     }
-  }, []);
+  }, [fetchUserKfSearch]);
 
   const runFullscreenNativeDirections = useCallback(async (destination: {
     id: string;
@@ -10955,7 +11035,7 @@ function HomePageContent() {
     let nativeHandle: { remove: () => Promise<void> } | undefined;
 
     const apply = async () => {
-      await refreshMapGlRemoteKill();
+      await Promise.all([refreshMapGlRemoteKill(), refreshUserSearchKfFlag()]);
       if (cancelled) return;
       setMapGlRemoteEnabled(getMapGlRemoteEnabledCached());
     };
@@ -13713,7 +13793,7 @@ function HomePageContent() {
   }, []);
 
   const runExpandedMapSearch = useCallback(
-    (keyword: string) => {
+    (keyword: string, opts?: { skipTypoCorrection?: boolean }) => {
       const trimmed = keyword.trim();
       devLog("[PindMap:search] search invoked", { query: trimmed });
       if (!trimmed) {
@@ -13722,179 +13802,270 @@ function HomePageContent() {
       }
       // Admin expanded MapLibre only (rollout 0 → never for general users): our data first.
       if (isExpandedMapLibre(expandedMapRef.current)) {
-        void runAdminMergedSearch(trimmed);
+        void runAdminMergedSearch(trimmed, opts);
         return;
       }
-      if (!window.kakao?.maps) {
-        devLog("[PindMap:search] search blocked - reason: kakao_not_ready");
-        return;
-      }
-      // Map instance optional for Places API — only needed to bias center / show pins.
-      // After a hard map teardown, still allow search results sheet (center falls back).
-      if (!expandedMapRef.current) {
-        devLog("[PindMap:search] map missing — search continues with fallback center");
-      }
 
-      mapSearchKeywordRef.current = trimmed;
-      setShowMapResearchButton(false);
-      pendingSearchCenterSyncRef.current = true;
+      const runLegacyKakaoPlacesSearch = () => {
+        if (!window.kakao?.maps) {
+          devLog("[PindMap:search] search blocked - reason: kakao_not_ready");
+          return;
+        }
+        // Map instance optional for Places API — only needed to bias center / show pins.
+        // After a hard map teardown, still allow search results sheet (center falls back).
+        if (!expandedMapRef.current) {
+          devLog("[PindMap:search] map missing — search continues with fallback center");
+        }
 
-      const searchCenter = getExpandedMapSearchCenter();
-      const searchCenterLat = searchCenter.getLat();
-      const searchCenterLng = searchCenter.getLng();
-      lastSearchCenterRef.current = { lat: searchCenterLat, lng: searchCenterLng };
+        mapSearchKeywordRef.current = trimmed;
+        setShowMapResearchButton(false);
+        pendingSearchCenterSyncRef.current = true;
+        setMapSearchTypoCorrection(null);
 
-      const ps = new window.kakao.maps.services.Places();
-      const geocoder = new window.kakao.maps.services.Geocoder();
+        const searchCenter = getExpandedMapSearchCenter();
+        const searchCenterLat = searchCenter.getLat();
+        const searchCenterLng = searchCenter.getLng();
+        lastSearchCenterRef.current = { lat: searchCenterLat, lng: searchCenterLng };
 
-      const fitExpandedMapToKeywordResults = (places: any[]) => {
-        const mapNow = expandedMapRef.current;
-        if (!mapNow || places.length === 0) return;
-        const valid = places.filter((p) => {
-          const y = parseFloat(p.y);
-          const x = parseFloat(p.x);
-          return Number.isFinite(y) && Number.isFinite(x);
-        });
-        if (valid.length === 0) return;
-        const sorted = [...valid].sort(
-          (a, b) =>
-            distanceMeters(searchCenterLat, searchCenterLng, parseFloat(a.y), parseFloat(a.x)) -
-            distanceMeters(searchCenterLat, searchCenterLng, parseFloat(b.y), parseFloat(b.x)),
-        );
-        const fitPlaces = sorted.slice(0, 3);
-        const gl = getExpandedMapLibreAdapter(mapNow);
-        if (gl) {
-          // Blur search field first — iOS WKWebView + WebGL can lose context on keyboard+camera.
-          try {
-            expandedMapSearchInputRef.current?.blur();
-          } catch {
-            /* noop */
-          }
-          const pts = fitPlaces.map((p) => ({
-            lat: parseFloat(p.y),
-            lng: parseFloat(p.x),
-          }));
-          if (pts.length === 1) {
-            if (typeof gl.goToSearchResult === "function") {
-              gl.goToSearchResult(pts[0]!.lat, pts[0]!.lng, 3);
-            } else {
-              gl.setCenter(pts[0]!.lat, pts[0]!.lng);
-              gl.setLevel(3);
+        const ps = new window.kakao.maps.services.Places();
+        const geocoder = new window.kakao.maps.services.Geocoder();
+
+        const fitExpandedMapToKeywordResults = (places: any[]) => {
+          const mapNow = expandedMapRef.current;
+          if (!mapNow || places.length === 0) return;
+          const valid = places.filter((p) => {
+            const y = parseFloat(p.y);
+            const x = parseFloat(p.x);
+            return Number.isFinite(y) && Number.isFinite(x);
+          });
+          if (valid.length === 0) return;
+          const sorted = [...valid].sort(
+            (a, b) =>
+              distanceMeters(searchCenterLat, searchCenterLng, parseFloat(a.y), parseFloat(a.x)) -
+              distanceMeters(searchCenterLat, searchCenterLng, parseFloat(b.y), parseFloat(b.x)),
+          );
+          const fitPlaces = sorted.slice(0, 3);
+          const gl = getExpandedMapLibreAdapter(mapNow);
+          if (gl) {
+            // Blur search field first — iOS WKWebView + WebGL can lose context on keyboard+camera.
+            try {
+              expandedMapSearchInputRef.current?.blur();
+            } catch {
+              /* noop */
             }
-          } else {
-            gl.fitPoints(pts, { top: 108, right: 28, bottom: 280, left: 28 });
+            const pts = fitPlaces.map((p) => ({
+              lat: parseFloat(p.y),
+              lng: parseFloat(p.x),
+            }));
+            if (pts.length === 1) {
+              if (typeof gl.goToSearchResult === "function") {
+                gl.goToSearchResult(pts[0]!.lat, pts[0]!.lng, 3);
+              } else {
+                gl.setCenter(pts[0]!.lat, pts[0]!.lng);
+                gl.setLevel(3);
+              }
+            } else {
+              gl.fitPoints(pts, { top: 108, right: 28, bottom: 280, left: 28 });
+            }
+            return;
           }
-          return;
-        }
-        if (fitPlaces.length === 1) {
-          const p = fitPlaces[0];
-          mapNow.setCenter(new window.kakao.maps.LatLng(parseFloat(p.y), parseFloat(p.x)));
-          mapNow.setLevel(3);
-          return;
-        }
-        const bounds = new window.kakao.maps.LatLngBounds();
-        fitPlaces.forEach((p) => bounds.extend(new window.kakao.maps.LatLng(parseFloat(p.y), parseFloat(p.x))));
-        mapNow.setBounds(bounds);
-      };
+          if (fitPlaces.length === 1) {
+            const p = fitPlaces[0];
+            mapNow.setCenter(new window.kakao.maps.LatLng(parseFloat(p.y), parseFloat(p.x)));
+            mapNow.setLevel(3);
+            return;
+          }
+          const bounds = new window.kakao.maps.LatLngBounds();
+          fitPlaces.forEach((p) => bounds.extend(new window.kakao.maps.LatLng(parseFloat(p.y), parseFloat(p.x))));
+          mapNow.setBounds(bounds);
+        };
 
-      const applyKeywordSearchResults = (data: any[], st: string) => {
-        if (st !== window.kakao.maps.services.Status.OK) {
-          showToast("검색 결과가 없어요", "info");
-          pendingSearchCenterSyncRef.current = false;
-          return;
-        }
-        const useDestRank = shouldApplyDestinationSearchRanking(
-          isExpandedMapLibre(expandedMapRef.current),
-        );
-        const ranked = useDestRank
-          ? rankKakaoPlaceSearchResults(trimmed, data ?? [])
-          : data ?? [];
-        devLog("[PindMap:expandedMap] keywordSearch ok count=", ranked.length, {
-          top: ranked.slice(0, 3).map((p) => p.place_name),
-          destRank: useDestRank,
-        });
-        clearSearchResultPins();
-        addSearchResultPins(ranked, (place) => openExpandedSearchPlaceCard(place, "marker-keyword-click"));
-        setMapSearchResults(ranked);
-        setMapSearchLabel(trimmed);
-        setIsMapSearchSheetOpen(true);
-        // Warm z14 tiles for top hits (HTTP cache only; no extra Kakao search calls)
-        prefetchTilesForSearchResults(ranked, 3);
-        fitExpandedMapToKeywordResults(ranked);
-        setSearchQuery("");
-      };
-
-      const runKeywordSearchAtMapCenter = () => {
-        const center = getExpandedMapSearchCenter();
-        // Kakao Places requires a real LatLng instance (MapLibre shim center is duck-typed only).
-        const keywordOpts = buildKakaoKeywordSearchOpts(
-          window.kakao.maps,
-          trimmed,
-          { lat: center.getLat(), lng: center.getLng() },
-          window.kakao.maps.LatLng,
-          shouldApplyDestinationSearchRanking(
+        const applyKeywordSearchResults = (data: any[], st: string) => {
+          if (st !== window.kakao.maps.services.Status.OK) {
+            showToast("검색 결과가 없어요", "info");
+            pendingSearchCenterSyncRef.current = false;
+            return;
+          }
+          const useDestRank = shouldApplyDestinationSearchRanking(
             isExpandedMapLibre(expandedMapRef.current),
-          ),
-        );
-        ps.keywordSearch(trimmed, applyKeywordSearchResults, keywordOpts);
-      };
-
-      geocoder.addressSearch(trimmed, (result: any[], st: string) => {
-        if (st === window.kakao.maps.services.Status.OK && result[0]) {
-          const addr = result[0];
+          );
+          const ranked = useDestRank
+            ? rankKakaoPlaceSearchResults(trimmed, data ?? [])
+            : data ?? [];
+          devLog("[PindMap:expandedMap] keywordSearch ok count=", ranked.length, {
+            top: ranked.slice(0, 3).map((p) => p.place_name),
+            destRank: useDestRank,
+          });
           clearSearchResultPins();
-          const placeObj = {
-            id: `addr-${addr.x}-${addr.y}`,
-            place_name: trimmed || addr.place_name || addr.address_name || "위치",
-            category_name: "장소",
-            road_address_name: addr.road_address?.address_name ?? addr.address?.address_name ?? addr.address_name ?? "",
-            phone: "",
-            place_url: "",
-            y: addr.y,
-            x: addr.x,
-          };
-          const addrLat = parseFloat(addr.y);
-          const addrLng = parseFloat(addr.x);
-          if (Number.isFinite(addrLat) && Number.isFinite(addrLng)) {
-            lastSearchCenterRef.current = { lat: addrLat, lng: addrLng };
-          }
-          devLog("[PindMap:expandedMap] addressSearch marker", placeObj.place_name);
-          addSearchResultPins([placeObj], (place) => openExpandedSearchPlaceCard(place, "marker-address-click"));
-          setMapSearchResults([placeObj]);
+          addSearchResultPins(ranked, (place) => openExpandedSearchPlaceCard(place, "marker-keyword-click"));
+          setMapSearchResults(ranked);
           setMapSearchLabel(trimmed);
           setIsMapSearchSheetOpen(true);
-          prefetchTilesForSearchResults([placeObj], 1);
-          {
-            const glAddr = getExpandedMapLibreAdapter(expandedMapRef.current);
-            if (glAddr && Number.isFinite(addrLat) && Number.isFinite(addrLng)) {
-              try {
-                expandedMapSearchInputRef.current?.blur();
-              } catch {
-                /* noop */
-              }
-              if (typeof glAddr.goToSearchResult === "function") {
-                glAddr.goToSearchResult(addrLat, addrLng, 3);
+          // Warm z14 tiles for top hits (HTTP cache only; no extra Kakao search calls)
+          prefetchTilesForSearchResults(ranked, 3);
+          fitExpandedMapToKeywordResults(ranked);
+          setSearchQuery("");
+        };
+
+        const runKeywordSearchAtMapCenter = () => {
+          const center = getExpandedMapSearchCenter();
+          // Kakao Places requires a real LatLng instance (MapLibre shim center is duck-typed only).
+          const keywordOpts = buildKakaoKeywordSearchOpts(
+            window.kakao.maps,
+            trimmed,
+            { lat: center.getLat(), lng: center.getLng() },
+            window.kakao.maps.LatLng,
+            shouldApplyDestinationSearchRanking(
+              isExpandedMapLibre(expandedMapRef.current),
+            ),
+          );
+          ps.keywordSearch(trimmed, applyKeywordSearchResults, keywordOpts);
+        };
+
+        geocoder.addressSearch(trimmed, (result: any[], st: string) => {
+          if (st === window.kakao.maps.services.Status.OK && result[0]) {
+            const addr = result[0];
+            clearSearchResultPins();
+            const placeObj = {
+              id: `addr-${addr.x}-${addr.y}`,
+              place_name: trimmed || addr.place_name || addr.address_name || "위치",
+              category_name: "장소",
+              road_address_name: addr.road_address?.address_name ?? addr.address?.address_name ?? addr.address_name ?? "",
+              phone: "",
+              place_url: "",
+              y: addr.y,
+              x: addr.x,
+            };
+            const addrLat = parseFloat(addr.y);
+            const addrLng = parseFloat(addr.x);
+            if (Number.isFinite(addrLat) && Number.isFinite(addrLng)) {
+              lastSearchCenterRef.current = { lat: addrLat, lng: addrLng };
+            }
+            devLog("[PindMap:expandedMap] addressSearch marker", placeObj.place_name);
+            addSearchResultPins([placeObj], (place) => openExpandedSearchPlaceCard(place, "marker-address-click"));
+            setMapSearchResults([placeObj]);
+            setMapSearchLabel(trimmed);
+            setIsMapSearchSheetOpen(true);
+            prefetchTilesForSearchResults([placeObj], 1);
+            {
+              const glAddr = getExpandedMapLibreAdapter(expandedMapRef.current);
+              if (glAddr && Number.isFinite(addrLat) && Number.isFinite(addrLng)) {
+                try {
+                  expandedMapSearchInputRef.current?.blur();
+                } catch {
+                  /* noop */
+                }
+                if (typeof glAddr.goToSearchResult === "function") {
+                  glAddr.goToSearchResult(addrLat, addrLng, 3);
+                } else {
+                  glAddr.setCenter(addrLat, addrLng);
+                  glAddr.setLevel(3);
+                }
               } else {
-                glAddr.setCenter(addrLat, addrLng);
-                glAddr.setLevel(3);
+                expandedMapRef.current.setCenter(new window.kakao.maps.LatLng(addr.y, addr.x));
+                expandedMapRef.current.setLevel(3);
               }
+            }
+            pendingSearchCenterSyncRef.current = true;
+            setSearchQuery("");
+          } else {
+            devLog("[PindMap:expandedMap] addressSearch fallback to keyword:", trimmed);
+            runKeywordSearchAtMapCenter();
+          }
+        });
+      };
+
+      // Flag on: try shared KF user route; fail/429/timeout → this search only uses Places.
+      if (isUserSearchKfEnabled()) {
+        void (async () => {
+          mapSearchKeywordRef.current = trimmed;
+          setShowMapResearchButton(false);
+          pendingSearchCenterSyncRef.current = true;
+          setMapSearchLabel(trimmed);
+          setMapSearchTypoCorrection(null);
+          setMapSearchLoading(true);
+          setIsMapSearchSheetOpen(true);
+          const searchCenter = getExpandedMapSearchCenter();
+          const center = {
+            lat: searchCenter.getLat(),
+            lng: searchCenter.getLng(),
+          };
+          lastSearchCenterRef.current = center;
+          const data = await fetchUserKfSearch(trimmed, 15, center, opts);
+          setMapSearchLoading(false);
+          if (!data) {
+            runLegacyKakaoPlacesSearch();
+            return;
+          }
+          const places = userHitsToKakaoPlaces(data.hits);
+          const tip = data.typoCorrection ?? null;
+          setMapSearchTypoCorrection(
+            tip && tip.original && tip.corrected
+              ? { original: tip.original, corrected: tip.corrected }
+              : null,
+          );
+          if (!places.length) {
+            setIsMapSearchSheetOpen(false);
+            showToast("검색 결과가 없어요", "info");
+            pendingSearchCenterSyncRef.current = false;
+            setSearchQuery("");
+            return;
+          }
+          clearSearchResultPins();
+          addSearchResultPins(places, (place) => {
+            if ((place as AdminSearchRow)._pindHit) {
+              openAdminSearchRow(place, "marker-user-kf");
             } else {
-              expandedMapRef.current.setCenter(new window.kakao.maps.LatLng(addr.y, addr.x));
-              expandedMapRef.current.setLevel(3);
+              openExpandedSearchPlaceCard(place, "marker-keyword-click");
+            }
+          });
+          setMapSearchResults(places);
+          setIsMapSearchSheetOpen(true);
+          prefetchTilesForSearchResults(places, 3);
+          const fitCenterLat = center.lat;
+          const fitCenterLng = center.lng;
+          const mapNow = expandedMapRef.current;
+          if (mapNow) {
+            const valid = places.filter((p) => {
+              const y = parseFloat(String(p.y));
+              const x = parseFloat(String(p.x));
+              return Number.isFinite(y) && Number.isFinite(x);
+            });
+            const sorted = [...valid].sort(
+              (a, b) =>
+                distanceMeters(fitCenterLat, fitCenterLng, parseFloat(String(a.y)), parseFloat(String(a.x))) -
+                distanceMeters(fitCenterLat, fitCenterLng, parseFloat(String(b.y)), parseFloat(String(b.x))),
+            );
+            const fitPlaces = sorted.slice(0, 3);
+            if (fitPlaces.length === 1) {
+              const p = fitPlaces[0]!;
+              mapNow.setCenter(
+                new window.kakao.maps.LatLng(parseFloat(String(p.y)), parseFloat(String(p.x))),
+              );
+              mapNow.setLevel(3);
+            } else if (fitPlaces.length > 1 && window.kakao?.maps) {
+              const bounds = new window.kakao.maps.LatLngBounds();
+              fitPlaces.forEach((p) =>
+                bounds.extend(
+                  new window.kakao.maps.LatLng(parseFloat(String(p.y)), parseFloat(String(p.x))),
+                ),
+              );
+              mapNow.setBounds(bounds);
             }
           }
-          pendingSearchCenterSyncRef.current = true;
           setSearchQuery("");
-        } else {
-          devLog("[PindMap:expandedMap] addressSearch fallback to keyword:", trimmed);
-          runKeywordSearchAtMapCenter();
-        }
-      });
+        })();
+        return;
+      }
+
+      runLegacyKakaoPlacesSearch();
     },
     [
       addSearchResultPins,
       clearSearchResultPins,
+      fetchUserKfSearch,
       getExpandedMapSearchCenter,
+      openAdminSearchRow,
       openExpandedSearchPlaceCard,
       runAdminMergedSearch,
       showToast,
@@ -20179,7 +20350,11 @@ function HomePageContent() {
                           loading={mapSearchLoading}
                           typoCorrection={mapSearchTypoCorrection}
                           onSearchOriginalQuery={(original) => {
-                            void runAdminMergedSearch(original, { skipTypoCorrection: true });
+                            if (isExpandedMapLibre(expandedMapRef.current)) {
+                              void runAdminMergedSearch(original, { skipTypoCorrection: true });
+                            } else {
+                              runExpandedMapSearch(original, { skipTypoCorrection: true });
+                            }
                           }}
                           userLocation={
                             useMapLibreExpandedChrome
@@ -21144,6 +21319,11 @@ function HomePageContent() {
                                           adminStatus.searchKf?.fallbackRate7d == null
                                             ? "검색 없음"
                                             : `${adminStatus.searchKf.fallbackRate7d}% (${adminStatus.searchKf.fallback7d}/${adminStatus.searchKf.total7d})`,
+                                          false,
+                                        )}
+                                        {row(
+                                          "사용자 검색 카카오(오늘)",
+                                          `${adminStatus.userSearchKfKakaoCallsToday ?? 0}회`,
                                           false,
                                         )}
                                         {row(
