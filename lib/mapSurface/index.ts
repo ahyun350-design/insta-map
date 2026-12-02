@@ -161,6 +161,19 @@ export {
 export { softenSubwayColour } from "./subwayColour";
 export { prefetchAdminMapGlAssets } from "./mapGlPrefetch";
 export {
+  markMapSurfaceEntry,
+  msSinceMapSurfaceEntry,
+  hasMapSurfaceEntry,
+  resetMapSurfaceEntryForTests,
+} from "./mapGlEntryTiming";
+export {
+  planExpandedHardFailure,
+  planExpandedHiddenContextLost,
+  planExpandedVisibleContextLost,
+  type ExpandedMapLibreFailReason,
+  type ExpandedMapLibreFailurePlan,
+} from "./expandedMapFallbackPlan";
+export {
   prefetchZ14Around,
   prefetchTilesForSearchResults,
   haversineMeters,

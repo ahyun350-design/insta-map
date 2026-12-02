@@ -420,9 +420,14 @@ import {
   canPersistMapGlSnapshot,
   MAP_GL_SNAPSHOT_FADE_MS,
   MAP_GL_SNAPSHOT_FAILSAFE_MS,
+  markMapSurfaceEntry,
+  msSinceMapSurfaceEntry,
+  planExpandedHardFailure,
+  planExpandedVisibleContextLost,
   type AdminMapLibreThemeId,
   type AdminMapGlOverride,
   type DirectionsRouteThemeId,
+  type ExpandedMapLibreFailReason,
 } from "@/lib/mapSurface";
 import {
   MAP_ATTRIB_OPENFREEMAP_URL,
@@ -2009,12 +2014,17 @@ function HomePageContent() {
   const [adminSelfTiles, setAdminSelfTiles] = useState(false);
   const [expandedMapIsMapLibre, setExpandedMapIsMapLibre] = useState(false);
   const [expandedMapRemountKey, setExpandedMapRemountKey] = useState(0);
+  /** True once MapLibre or Kakao has painted something in the expanded slot. */
+  const [expandedMapSurfaceReady, setExpandedMapSurfaceReady] = useState(false);
   const expandedMapLibreFallbackToastedRef = useRef(false);
   const expandedMapLibreMountGenRef = useRef(0);
   const expandedMapGlRecoveringRef = useRef(false);
+  /** Contextlost while expanded was hidden — remount MapLibre when visible again. */
+  const expandedPendingVisibleRemountRef = useRef(false);
   /**
-   * Final expanded fallback decided while fullscreen is open — apply force-Kakao
-   * only after close so we don't swap engines mid-session (or present native).
+   * Skip MapLibre on the next expanded create effect (mount Kakao in the same slot).
+   * Set on hard failure / remount-exhausted contextlost; cleared on collapse after
+   * sessionForceKakao is applied.
    */
   const deferredExpandedForceKakaoRef = useRef(false);
 
@@ -5384,7 +5394,13 @@ function HomePageContent() {
   /** Admin MapLibre: warm style/glyphs/sprite + local z14 tiles (HTTP cache only). */
   useEffect(() => {
     if (!user || user.id !== ADMIN_USER_ID) return;
-    if (!shouldUseCompactMapLibre(true, user.id) && !adminSelfTiles) return;
+    if (
+      !shouldUseCompactMapLibre(true, user.id) &&
+      !shouldUseExpandedMapLibre(true, user.id) &&
+      !adminSelfTiles
+    ) {
+      return;
+    }
     const loc = myLocationLatLngRef.current;
     const boot = mapViewBootstrapRef.current;
     const lat = loc?.lat ?? boot?.lat;
@@ -5394,7 +5410,35 @@ function HomePageContent() {
         ? { lat: lat!, lng: lng! }
         : undefined,
     );
-  }, [user, adminCompactMapLibre, adminSelfTiles]);
+    // Warm MapLibre chunk before expand/search so Slow 3G isn't blocked on JS.
+    void import("@/lib/mapSurface/ExpandedMapLibreAdapter").catch(() => {});
+    void import("maplibre-gl").catch(() => {});
+  }, [user, adminCompactMapLibre, adminExpandedMapLibre, adminSelfTiles]);
+
+  /** Map-surface entry clock for MapLibre first_visible_ms (not app start). */
+  useEffect(() => {
+    if (activeTab !== "map") return;
+    markMapSurfaceEntry();
+    mapGlFirstVisibleMsRef.current = null;
+  }, [activeTab]);
+
+  useEffect(() => {
+    if (!mapExpanded) {
+      setExpandedMapSurfaceReady(false);
+      return;
+    }
+    markMapSurfaceEntry();
+    mapGlFirstVisibleMsRef.current = null;
+    setExpandedMapSurfaceReady(false);
+  }, [mapExpanded, expandedMapRemountKey]);
+
+  /** Expanded paper/loading counts as first visible (map-entry clock). */
+  useEffect(() => {
+    if (!mapExpanded || expandedMapSurfaceReady) return;
+    if (mapGlFirstVisibleMsRef.current == null) {
+      mapGlFirstVisibleMsRef.current = msSinceMapSurfaceEntry();
+    }
+  }, [mapExpanded, expandedMapSurfaceReady, expandedMapRemountKey]);
 
   /** Admin MapLibre: show last-frame snapshot (or paper fill) instead of loading copy. */
   useEffect(() => {
@@ -5445,14 +5489,14 @@ function HomePageContent() {
           setMapGlPlaceholderFading(false);
           mapGlSnapshotUsedRef.current = 1;
           if (mapGlFirstVisibleMsRef.current == null) {
-            mapGlFirstVisibleMsRef.current = msSinceWebviewStart();
+            mapGlFirstVisibleMsRef.current = msSinceMapSurfaceEntry();
           }
         } else {
           setMapGlPlaceholderUrl(null);
           mapGlSnapshotUsedRef.current = 0;
           // Paper fill counts as first visible content in the slot (no loading copy).
           if (mapGlFirstVisibleMsRef.current == null) {
-            mapGlFirstVisibleMsRef.current = msSinceWebviewStart();
+            mapGlFirstVisibleMsRef.current = msSinceMapSurfaceEntry();
           }
         }
       } catch {
@@ -13104,6 +13148,8 @@ function HomePageContent() {
       window as unknown as {
         __PINDMAP_E2E_SEARCH__?: {
           inject: (places: unknown[]) => void;
+          /** Inject + open the first place card (stability loops). */
+          injectAndOpen: (places: unknown[]) => void;
         };
       }
     ).__PINDMAP_E2E_SEARCH__ = {
@@ -13116,6 +13162,30 @@ function HomePageContent() {
         setMapSearchResults(list as MapSearchPlaceResult[]);
         setMapSearchLabel("e2e");
         setIsMapSearchSheetOpen(true);
+      },
+      injectAndOpen: (places: unknown[]) => {
+        const list = Array.isArray(places) ? places : [];
+        // Clear directions/transit chrome so the place card can mount again.
+        try {
+          setTransitUi(null);
+          getExpandedMapLibreAdapter(expandedMapRef.current)?.clearTransitRoute?.();
+        } catch {
+          /* noop */
+        }
+        clearSearchResultPins();
+        addSearchResultPins(list, (place) =>
+          openExpandedSearchPlaceCardRef.current(place, "e2e-inject"),
+        );
+        setMapSearchResults(list as MapSearchPlaceResult[]);
+        setMapSearchLabel("e2e");
+        setIsMapSearchSheetOpen(true);
+        const first = list[0] as MapSearchPlaceResult | undefined;
+        if (first) {
+          // Next tick so mapSearchResultsRef / transit clear commit before open.
+          window.setTimeout(() => {
+            openExpandedSearchPlaceCardRef.current(first, "e2e-inject-open");
+          }, 0);
+        }
       },
     };
     return () => {
@@ -14014,6 +14084,28 @@ function HomePageContent() {
     setCompactMapRemountKey((k) => k + 1);
   }, [activeTab, mapExpanded]);
 
+  // Hidden expanded contextlost: remount MapLibre when fullscreen is visible again.
+  useEffect(() => {
+    if (!mapExpanded) return;
+    if (!expandedPendingVisibleRemountRef.current) return;
+    if (deferredExpandedForceKakaoRef.current) {
+      expandedPendingVisibleRemountRef.current = false;
+      return;
+    }
+    expandedPendingVisibleRemountRef.current = false;
+    try {
+      getExpandedMapLibreAdapter(expandedMapRef.current)?.destroy();
+    } catch {
+      /* noop */
+    }
+    expandedMapRef.current = null;
+    setExpandedMapIsMapLibre(false);
+    setExpandedMapSurfaceReady(false);
+    const el = mapExpandedRef.current;
+    if (el) el.innerHTML = "";
+    setExpandedMapRemountKey((k) => k + 1);
+  }, [mapExpanded, activeTab]);
+
   // SDK 준비 + 지도 탭일 때: 컨테이너 높이 0 등으로 initMap 스킵되던 문제를 재시도로 해소
   useEffect(() => {
     if (kakaoStatus !== "ready" || activeTab !== "map") return;
@@ -14635,6 +14727,7 @@ function HomePageContent() {
           theme: resolveMapLibreThemeId(userIdRef.current === ADMIN_USER_ID),
           center: { lat: centerLat, lng: centerLng },
           level,
+          timingFirstVisibleMs: msSinceMapSurfaceEntry() || undefined,
           onAttributionClick: Capacitor.isNativePlatform()
             ? () => setShowDataAttributionModal(true)
             : undefined,
@@ -14686,6 +14779,7 @@ function HomePageContent() {
             if (cancelled || mountGen !== expandedMapLibreMountGenRef.current) return;
             if (!expandedMapRef.current) return;
             setExpandedMapIsMapLibre(true);
+            setExpandedMapSurfaceReady(true);
             if (expandedMapGlRecoveringRef.current) {
               expandedMapGlRecoveringRef.current = false;
               trackMapGlRecovered("expanded");
@@ -14714,6 +14808,7 @@ function HomePageContent() {
                   destroyCount: number;
                   fallbackCount: number;
                   liveContextCount: () => number;
+                  alive?: () => boolean;
                   projectFocusPin: () => { x: number; y: number; lat: number; lng: number } | null;
                   getPlaceCardRect: () => {
                     top: number;
@@ -14728,6 +14823,8 @@ function HomePageContent() {
                   userMoveTo?: (lat: number, lng: number, zoom: number) => void;
                   setBearing?: (deg: number) => void;
                   getBearing?: () => number;
+                  resetNorth?: (durationMs?: number) => void;
+                  triggerFallback?: (reason: ExpandedMapLibreFailReason) => void;
                   getCenter?: () => { lat: number; lng: number } | null;
                   getLevel?: () => number | null;
                   getZoom?: () => number;
@@ -14747,11 +14844,41 @@ function HomePageContent() {
                 };
               };
               const prev = w.__PINDMAP_EXPANDED_GL__;
+              const bumpFallback = () => {
+                const dbg = w.__PINDMAP_EXPANDED_GL__;
+                if (dbg) dbg.fallbackCount = (dbg.fallbackCount ?? 0) + 1;
+              };
+              const applyHardKakao = (reason: ExpandedMapLibreFailReason) => {
+                const plan = planExpandedHardFailure({
+                  mapExpandedLive: mapExpandedLiveRef.current,
+                  reason,
+                });
+                if (plan.keepMapLibre) return;
+                expandedMapGlRecoveringRef.current = false;
+                try {
+                  getExpandedMapLibreAdapter(expandedMapRef.current)?.destroy();
+                } catch {
+                  /* noop */
+                }
+                expandedMapRef.current = null;
+                setExpandedMapIsMapLibre(false);
+                setExpandedMapSurfaceReady(false);
+                if (mapContainerEl) mapContainerEl.innerHTML = "";
+                bumpFallback();
+                if (plan.deferSkipMapLibre) deferredExpandedForceKakaoRef.current = true;
+                if (plan.sessionForceKakao) setSessionForceKakaoExpanded(true);
+                if (plan.showToast && !expandedMapLibreFallbackToastedRef.current) {
+                  expandedMapLibreFallbackToastedRef.current = true;
+                  showToast("지도를 불러오지 못해 기본 지도로 전환했어요", "info");
+                }
+                if (plan.remountKakaoNow) setExpandedMapRemountKey((k) => k + 1);
+              };
               w.__PINDMAP_EXPANDED_GL__ = {
                 createCount: (prev?.createCount ?? 0) + 1,
                 destroyCount: prev?.destroyCount ?? 0,
                 fallbackCount: prev?.fallbackCount ?? 0,
                 liveContextCount: () => liveMapGlContextCount(),
+                alive: () => !!getExpandedMapLibreAdapter(expandedMapRef.current),
                 projectFocusPin: () => {
                   const focus = focusPlaceCoordsRef.current;
                   const gl = getExpandedMapLibreAdapter(expandedMapRef.current);
@@ -14782,6 +14909,9 @@ function HomePageContent() {
                   getExpandedMapLibreAdapter(expandedMapRef.current)?.setBearing(deg),
                 getBearing: () =>
                   getExpandedMapLibreAdapter(expandedMapRef.current)?.getBearing() ?? 0,
+                resetNorth: (durationMs) =>
+                  getExpandedMapLibreAdapter(expandedMapRef.current)?.resetNorth(durationMs ?? 300),
+                triggerFallback: (reason) => applyHardKakao(reason),
                 getCenter: () =>
                   getExpandedMapLibreAdapter(expandedMapRef.current)?.getCenter() ?? null,
                 getLevel: () =>
@@ -14823,11 +14953,15 @@ function HomePageContent() {
             if (cancelled) return;
             if (hidden) {
               console.warn(
-                "[PindMap:maplibre] expanded contextlost while hidden — ignore until visible",
+                "[PindMap:maplibre] expanded contextlost while hidden — remount when visible",
               );
+              expandedPendingVisibleRemountRef.current = true;
               return;
             }
-            if (canAttemptMapGlRemount("expanded")) {
+            const plan = planExpandedVisibleContextLost({
+              canRemountMapLibre: canAttemptMapGlRemount("expanded"),
+            });
+            if (plan.remountMapLibre) {
               consumeMapGlRemountAttempt("expanded");
               expandedMapGlRecoveringRef.current = true;
               console.warn("[PindMap:maplibre] expanded contextlost → remount attempt");
@@ -14838,17 +14972,16 @@ function HomePageContent() {
               }
               expandedMapRef.current = null;
               setExpandedMapIsMapLibre(false);
+              setExpandedMapSurfaceReady(false);
               if (mapContainerEl) mapContainerEl.innerHTML = "";
               setExpandedMapRemountKey((k) => k + 1);
               return;
             }
-            // Remount exhausted: defer engine switch until fullscreen closes (no sudden native).
             console.warn(
-              "[PindMap:maplibre] expanded contextlost → defer Kakao until next open",
+              "[PindMap:maplibre] expanded contextlost → Kakao remount in-place",
             );
             trackMapGlFallback("expanded", "webglcontextlost");
             noteMapGlWebGlRecoverFail();
-            deferredExpandedForceKakaoRef.current = true;
             try {
               const dbg = (
                 window as unknown as {
@@ -14859,11 +14992,6 @@ function HomePageContent() {
             } catch {
               /* noop */
             }
-            if (!expandedMapLibreFallbackToastedRef.current) {
-              expandedMapLibreFallbackToastedRef.current = true;
-              showToast("지도를 불러오지 못해 기본 지도로 전환했어요", "info");
-            }
-            // Keep selectedPlace / focus coords — only tear down the GL map.
             try {
               getExpandedMapLibreAdapter(expandedMapRef.current)?.destroy();
             } catch {
@@ -14871,8 +14999,15 @@ function HomePageContent() {
             }
             expandedMapRef.current = null;
             setExpandedMapIsMapLibre(false);
+            setExpandedMapSurfaceReady(false);
             if (mapContainerEl) mapContainerEl.innerHTML = "";
-            // Stay on web portal until user closes — do not presentNative / remount Kakao mid-session.
+            if (plan.deferSkipMapLibre) deferredExpandedForceKakaoRef.current = true;
+            if (plan.sessionForceKakao) setSessionForceKakaoExpanded(true);
+            if (plan.showToast && !expandedMapLibreFallbackToastedRef.current) {
+              expandedMapLibreFallbackToastedRef.current = true;
+              showToast("지도를 불러오지 못해 기본 지도로 전환했어요", "info");
+            }
+            if (plan.remountKakaoNow) setExpandedMapRemountKey((k) => k + 1);
           },
           onViewIdle: (view) => {
             const map = expandedMapRef.current;
@@ -14921,11 +15056,13 @@ function HomePageContent() {
           },
           onFallback: (reason) => {
             if (cancelled) return;
-            // webglcontextlost handled by onContextLost (remount / defer).
+            // webglcontextlost handled by onContextLost (remount / Kakao).
             if (reason === "webglcontextlost") return;
-            // Self-tiles soft-fail: stay on MapLibre with OFM tiles (adapter already switched).
-            // Clearing expandedMapRef here is what broke search ("expanded_map_not_ready").
-            if (reason === "self_tiles_error") {
+            const plan = planExpandedHardFailure({
+              mapExpandedLive: mapExpandedLiveRef.current,
+              reason: reason as ExpandedMapLibreFailReason,
+            });
+            if (plan.keepMapLibre) {
               console.warn("[PindMap:maplibre] expanded self_tiles → OFM (keep MapLibre)");
               return;
             }
@@ -14938,36 +15075,27 @@ function HomePageContent() {
             }
             expandedMapRef.current = null;
             setExpandedMapIsMapLibre(false);
+            setExpandedMapSurfaceReady(false);
             if (mapContainerEl) mapContainerEl.innerHTML = "";
-
-            const adminForcedMl =
-              (userIdRef.current === ADMIN_USER_ID || user?.id === ADMIN_USER_ID) &&
-              readExpandedMapLibreOverride() === "force_maplibre";
-
-            // Never swap engines mid-fullscreen — defer Kakao/native to next open.
-            if (mapExpandedLiveRef.current) {
-              deferredExpandedForceKakaoRef.current = true;
-              if (!expandedMapLibreFallbackToastedRef.current) {
-                expandedMapLibreFallbackToastedRef.current = true;
-                showToast("지도를 불러오지 못해 기본 지도로 전환했어요", "info");
-              }
-              return;
+            try {
+              const dbg = (
+                window as unknown as {
+                  __PINDMAP_EXPANDED_GL__?: { fallbackCount: number };
+                }
+              ).__PINDMAP_EXPANDED_GL__;
+              if (dbg) dbg.fallbackCount = (dbg.fallbackCount ?? 0) + 1;
+            } catch {
+              /* noop */
             }
-
-            if (adminForcedMl) {
-              setSessionForceKakaoExpanded(true);
-              if (!expandedMapLibreFallbackToastedRef.current) {
-                expandedMapLibreFallbackToastedRef.current = true;
-                showToast("지도를 불러오지 못해 기본 지도로 전환했어요", "info");
-              }
-              setExpandedMapRemountKey((k) => k + 1);
-              return;
-            }
-
-            setSessionForceKakaoExpanded(true);
-            if (!expandedMapLibreFallbackToastedRef.current) {
+            if (plan.deferSkipMapLibre) deferredExpandedForceKakaoRef.current = true;
+            if (plan.sessionForceKakao) setSessionForceKakaoExpanded(true);
+            if (plan.showToast && !expandedMapLibreFallbackToastedRef.current) {
               expandedMapLibreFallbackToastedRef.current = true;
               showToast("지도를 불러오지 못해 기본 지도로 전환했어요", "info");
+            }
+            if (plan.remountKakaoNow) {
+              setExpandedMapRemountKey((k) => k + 1);
+              return;
             }
             if (isNativeMapAvailable()) {
               fullscreenAutoOpenedRef.current = true;
@@ -14990,27 +15118,27 @@ function HomePageContent() {
           })
           .catch((err) => {
             console.warn("[PindMap:maplibre] expanded init failed", err);
-            const adminForcedMl =
-              (userIdRef.current === ADMIN_USER_ID || user?.id === ADMIN_USER_ID) &&
-              readExpandedMapLibreOverride() === "force_maplibre";
-            if (mapExpandedLiveRef.current) {
-              deferredExpandedForceKakaoRef.current = true;
-              if (!expandedMapLibreFallbackToastedRef.current) {
-                expandedMapLibreFallbackToastedRef.current = true;
-                showToast("지도를 불러오지 못해 기본 지도로 전환했어요", "info");
-              }
-              return;
-            }
-            setSessionForceKakaoExpanded(true);
-            if (!expandedMapLibreFallbackToastedRef.current) {
+            const plan = planExpandedHardFailure({
+              mapExpandedLive: mapExpandedLiveRef.current,
+              reason: "init_failed",
+            });
+            setExpandedMapIsMapLibre(false);
+            setExpandedMapSurfaceReady(false);
+            if (plan.deferSkipMapLibre) deferredExpandedForceKakaoRef.current = true;
+            if (plan.sessionForceKakao) setSessionForceKakaoExpanded(true);
+            if (plan.showToast && !expandedMapLibreFallbackToastedRef.current) {
               expandedMapLibreFallbackToastedRef.current = true;
               showToast("지도를 불러오지 못해 기본 지도로 전환했어요", "info");
             }
-            if (adminForcedMl || !isNativeMapAvailable()) {
+            if (plan.remountKakaoNow) {
               setExpandedMapRemountKey((k) => k + 1);
-            } else {
+              return;
+            }
+            if (isNativeMapAvailable()) {
               fullscreenAutoOpenedRef.current = true;
               void handleOpenFullscreenNativeMapRef.current();
+            } else {
+              setExpandedMapRemountKey((k) => k + 1);
             }
           });
       }, 100);
@@ -15053,6 +15181,15 @@ function HomePageContent() {
         kakaoStatus,
         kakaoReady: isKakaoMapsApiReady(),
       });
+      // Mid-session MapLibre→Kakao fallback: never leave an empty fullscreen slot
+      // when the Kakao SDK is still loading or failed (paper fill stays visible).
+      if (deferredExpandedForceKakaoRef.current && mapExpandedRef.current) {
+        const el = mapExpandedRef.current;
+        if (!el.querySelector("[data-testid='expanded-map-fallback-fill']")) {
+          el.innerHTML =
+            '<div data-testid="expanded-map-fallback-fill" class="expandedMapBootPlaceholderFill" style="width:100%;height:100%"></div>';
+        }
+      }
       return undefined;
     }
 
@@ -15076,6 +15213,7 @@ function HomePageContent() {
         level: mapRef.current?.getLevel() ?? 9,
       });
       const map = expandedMapRef.current;
+      setExpandedMapSurfaceReady(true);
       logAdminCourseMap(uid, "expanded web Map instance ready", {
         showCourseRoute,
         hasMap: !!map,
@@ -19716,6 +19854,17 @@ function HomePageContent() {
                         className={`kakaoMap${expandedMapIsMapLibre ? " is-maplibre-expanded" : ""}`}
                         style={{ width: "100%", height: "100%", touchAction: "manipulation" }}
                       />
+                      {mapExpanded && !expandedMapSurfaceReady ? (
+                        <div
+                          className="expandedMapBootPlaceholder"
+                          data-testid="expanded-map-boot-placeholder"
+                          aria-busy="true"
+                          aria-live="polite"
+                        >
+                          <div className="expandedMapBootPlaceholderFill" />
+                          <div className="expandedMapBootPlaceholderLabel">지도 불러오는 중</div>
+                        </div>
+                      ) : null}
                       {(() => {
                         // 네온/다크 CourseMapDesignOverlay 비활성 — 기본 지도 스타일만
                         const canMountAdminOverlay = false;
@@ -20966,7 +21115,7 @@ function HomePageContent() {
                                     return (
                                       <>
                                         {row(
-                                          "MapLibre 24h 첫표시",
+                                          "MapLibre 24h 첫표시(지도진입)",
                                           `중앙 ${fmtMs(mg?.last24h.timingMedianFirstVisibleMs)} / p90 ${fmtMs(mg?.last24h.timingP90FirstVisibleMs)}`,
                                           false,
                                         )}
@@ -20981,7 +21130,7 @@ function HomePageContent() {
                                           (mg?.last24h.autoOffDeviceCount ?? 0) >= 1,
                                         )}
                                         {row(
-                                          "MapLibre 7d 첫표시",
+                                          "MapLibre 7d 첫표시(지도진입)",
                                           `중앙 ${fmtMs(mg?.last7d.timingMedianFirstVisibleMs)} / p90 ${fmtMs(mg?.last7d.timingP90FirstVisibleMs)}`,
                                           false,
                                         )}

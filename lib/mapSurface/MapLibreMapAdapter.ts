@@ -61,6 +61,7 @@ import {
   trackMapGlTiming,
 } from "./mapGlTelemetry";
 import { msSinceWebviewStart } from "@/lib/bootTiming";
+import { msSinceMapSurfaceEntry } from "./mapGlEntryTiming";
 import {
   claimMapGlSlot,
   noteMapGlContextCreated,
@@ -365,10 +366,14 @@ export class MapLibreMapAdapter implements CompactMapSurface, ExpandedMapSurface
     if (this.timingIdleAt == null) return;
     this.timingReported = true;
     try {
+      // first_visible_ms = map-surface entry → first pixels (admin status card).
+      const entryMs = msSinceMapSurfaceEntry();
       const firstVisible =
         this.timingFirstVisibleMs > 0
           ? this.timingFirstVisibleMs
-          : msSinceWebviewStart();
+          : entryMs > 0
+            ? entryMs
+            : msSinceWebviewStart();
       trackMapGlTiming(this.mode, {
         from_app_start_ms: msSinceWebviewStart(),
         js_ms: this.timingJsMs,
@@ -667,7 +672,9 @@ export class MapLibreMapAdapter implements CompactMapSurface, ExpandedMapSurface
       const base = styleLoadAt ?? this.mountStartedAt + this.timingCreateMs;
       this.timingIdleMs = Math.round(this.timingIdleAt - base);
       if (this.timingFirstVisibleMs <= 0) {
-        this.timingFirstVisibleMs = msSinceWebviewStart();
+        const entryMs = msSinceMapSurfaceEntry();
+        this.timingFirstVisibleMs =
+          entryMs > 0 ? entryMs : msSinceWebviewStart();
       }
       this.attachDeferredDecoration();
       if (!this.firstIdleNotified) {

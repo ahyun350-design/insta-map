@@ -485,12 +485,9 @@ export async function prefetchSelfTilesZ14Around(
  */
 export function prefetchSelfGlyphs(): void {
   if (typeof window === "undefined") return;
-  // Regular 0–255 covers Latin/digits for road shields & metro codes.
-  const jobs: Array<[string, string]> = [
-    ["Noto Sans Regular", "0-255"],
-    ["Noto Sans Regular", "256-511"],
-    ["Noto Sans Italic", "0-255"],
-  ];
+  // One Latin range only — Hangul uses localIdeographFontFamily.
+  // Extra glyph Ranges compete with PMTiles on Slow 3G first paint.
+  const jobs: Array<[string, string]> = [["Noto Sans Regular", "0-255"]];
   for (const [stack, range] of jobs) {
     const url = SELF_GLYPHS_URL.replace("{fontstack}", encodeURIComponent(stack)).replace(
       "{range}",
