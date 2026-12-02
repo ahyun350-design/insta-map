@@ -106,8 +106,40 @@ function buildFamousCandidates(): FamousCandidate[] {
     add(v, 2);
   }
   // Common full chain spellings used in Kakao / 상가.
-  for (const extra of ["스타벅스", "이디야커피", "메가엠지씨커피", "투썸플레이스", "컴포즈커피", "빽다방"]) {
+  for (const extra of [
+    "스타벅스",
+    "이디야커피",
+    "메가엠지씨커피",
+    "투썸플레이스",
+    "컴포즈커피",
+    "빽다방",
+    "맥도날드",
+    "블루보틀",
+    "배스킨라빈스",
+    "파리바게뜨",
+    "올리브영",
+  ]) {
     add(extra, 2);
+  }
+  // Neighbourhood nicknames for choseong expand (ㅎㄷ→홍대, ㄱㄴ→강남…).
+  for (const nick of [
+    "홍대",
+    "건대",
+    "이대",
+    "성수",
+    "합정",
+    "망원",
+    "연남",
+    "잠실",
+    "여의도",
+    "강남",
+    "신촌",
+    "이태원",
+    "한남",
+    "명동",
+    "을지로",
+  ]) {
+    add(nick, 3);
   }
   famousCandidateCache = [...byKey.values()];
   return famousCandidateCache;
@@ -176,6 +208,160 @@ export function queryTokens(q: string): string[] {
     .split(/\s+/)
     .map((t) => t.trim())
     .filter((t) => t.length >= 1);
+}
+
+/** 1–2 character keyword queries (after trim); address path uses its own gates. */
+export function isShortKeywordQuery(q: string): boolean {
+  const t = q.trim();
+  return t.length >= 1 && t.length <= 2;
+}
+
+const CHOSEONG = [
+  "ㄱ",
+  "ㄲ",
+  "ㄴ",
+  "ㄷ",
+  "ㄸ",
+  "ㄹ",
+  "ㅁ",
+  "ㅂ",
+  "ㅃ",
+  "ㅅ",
+  "ㅆ",
+  "ㅇ",
+  "ㅈ",
+  "ㅉ",
+  "ㅊ",
+  "ㅋ",
+  "ㅌ",
+  "ㅍ",
+  "ㅎ",
+] as const;
+
+/** Hangul syllable → leading choseong only; bare choseong kept; other scripts skipped. */
+export function hangulChoseong(s: string): string {
+  let out = "";
+  for (const ch of s) {
+    const code = ch.charCodeAt(0);
+    if (code >= 0xac00 && code <= 0xd7a3) {
+      out += CHOSEONG[Math.floor((code - 0xac00) / 588)] ?? "";
+    } else if (code >= 0x3131 && code <= 0x314e) {
+      out += ch;
+    }
+  }
+  return out;
+}
+
+/** True when the whole query is 2+ Hangul choseong jamo (no syllables / latin). */
+export function isChoseongOnlyQuery(q: string): boolean {
+  const t = q.trim().replace(/\s+/g, "");
+  if (t.length < 2) return false;
+  return /^[ㄱ-ㅎ]+$/.test(t);
+}
+
+/**
+ * Common choseong typings that don't equal hangulChoseong(display)
+ * (e.g. 맥도날드 → users type ㅁㅋㄷㄴㄷ from "Mc", not ㅁㄷㄴㄷ).
+ */
+const CHOSEONG_QUERY_ALIASES: Readonly<Record<string, string>> = {
+  // "Mc" → ㅋ; hangulChoseong("맥도날드") is ㅁㄷㄴㄷ, not what users type.
+  ㅁㅋㄷㄴㄷ: "맥도날드",
+};
+
+/**
+ * Expand pure-choseong query to a famous chain / landmark / station / saved name.
+ * Exact choseong match only (no fuzzy), plus a tiny alias table for known typings.
+ * Prefer longer display among same rank.
+ */
+export function suggestChoseongExpansion(
+  query: string,
+  extraNames: string[] = [],
+): string | null {
+  if (!isChoseongOnlyQuery(query)) return null;
+  const qCho = hangulChoseong(query.trim().replace(/\s+/g, ""));
+  if (qCho.length < 2) return null;
+
+  const aliased = CHOSEONG_QUERY_ALIASES[qCho];
+  if (aliased) return aliased;
+
+  type Cand = { display: string; rank: number; len: number };
+  const pool: Cand[] = [];
+  for (const c of buildFamousCandidates()) {
+    pool.push({ display: c.display, rank: c.rank, len: c.display.length });
+  }
+  for (const raw of extraNames) {
+    const d = raw.trim();
+    if (d.length < 2) continue;
+    pool.push({ display: d, rank: 3, len: d.length });
+  }
+
+  let best: Cand | null = null;
+  for (const c of pool) {
+    if (hangulChoseong(c.display) !== qCho) continue;
+    if (
+      !best ||
+      c.rank < best.rank ||
+      (c.rank === best.rank && c.len > best.len)
+    ) {
+      best = c;
+    }
+  }
+  return best?.display ?? null;
+}
+
+/**
+ * Nonsense / keyboard-mash repeats that should return 0 hits (no Kakao).
+ * - Same 1–3 char chunk repeated ≥3 times covering most of the string
+ * - Alternating 2-char pattern (xyxyxy…) covering most of the string
+ */
+export function isNonsenseRepeatQuery(q: string): boolean {
+  const t = q.trim().replace(/\s+/g, "");
+  if (t.length < 6) return false;
+  // chunk repeat: "없음없음없음", "가가가가가가"
+  for (let n = 1; n <= 3; n++) {
+    if (t.length < n * 3) continue;
+    const chunk = t.slice(0, n);
+    if (!chunk) continue;
+    let i = 0;
+    while (i + n <= t.length && t.slice(i, i + n) === chunk) i += n;
+    if (i >= t.length * 0.8 && i / n >= 3) return true;
+  }
+  // 2-char alternating: xyxyxy…
+  if (t.length >= 6) {
+    const a = t[0]!;
+    const b = t[1]!;
+    if (a !== b) {
+      let ok = true;
+      for (let i = 0; i < t.length; i++) {
+        if (t[i] !== (i % 2 === 0 ? a : b)) {
+          ok = false;
+          break;
+        }
+      }
+      if (ok) return true;
+    }
+  }
+  return false;
+}
+
+/** Name+region (with or without trailing 점 on the region token). */
+export function isRegionBranchQuery(query: string): boolean {
+  const { regionTokens, nameTokens } = parseRegionNameQuery(query);
+  return regionTokens.length > 0 && nameTokens.length > 0;
+}
+
+/** Reorder Kakao hits by distance to origin (stable). Used for short keyword queries. */
+export function reorderKakaoByDistance(
+  kakao: KakaoKeywordHit[],
+  origin: { lat: number; lng: number } | null,
+): KakaoKeywordHit[] {
+  if (!kakao.length || !origin || !Number.isFinite(origin.lat) || !Number.isFinite(origin.lng)) {
+    return kakao;
+  }
+  return [...kakao]
+    .map((k, i) => ({ k, i, d: distanceMeters(origin.lat, origin.lng, k.lat, k.lng) }))
+    .sort((a, b) => a.d - b.d || a.i - b.i)
+    .map((x) => x.k);
 }
 
 function haystack(hit: OurPlaceHit | KakaoKeywordHit): string {
@@ -255,6 +441,8 @@ export function appendOurOnlyHits(
   query: string,
   limit: number = PINMAP_APPEND_MAX,
 ): OurPlaceHit[] {
+  // Short queries: Kakao-as-is only — never pad with our prefix-like hits.
+  if (isShortKeywordQuery(query)) return [];
   const tokens = queryTokens(query);
   if (!tokens.length || limit <= 0) return [];
   const candidates = ours
@@ -430,9 +618,9 @@ export function countHitsWithinAnchor(
 }
 
 /**
- * Chain + "…점" branch query: reorder Kakao by distance to anchor.
- * Exact full-name match wins #1. For station branches, hits beyond
- * STATION_BRANCH_NEAR_M sink below in-radius hits.
+ * Chain + region branch (with or without trailing 점): reorder Kakao by anchor.
+ * Exact full-name match wins #1. Prefer names/addresses carrying a region token,
+ * then hits within STATION_BRANCH_NEAR_M, then distance.
  */
 export function reorderKakaoByBranchAnchor(
   kakao: KakaoKeywordHit[],
@@ -444,11 +632,23 @@ export function reorderKakaoByBranchAnchor(
   }
   const { regionTokens, nameTokens } = parseRegionNameQuery(query);
   if (!regionTokens.length || !nameTokens.length) return kakao;
-  // Only for "…점" branch-point queries — do not reshuffle plain "이디야 강남".
+
   const hasBranchPoint = query
     .trim()
     .split(/\s+/)
     .some((w) => peelBranchPointToken(w) != null);
+
+  const regionKeys = regionTokens
+    .map((t) => canonicalPlaceName(t))
+    .filter((t) => t.length >= 2);
+  const hitHasRegion = (k: KakaoKeywordHit): boolean => {
+    if (!regionKeys.length) return false;
+    const hay = canonicalPlaceName(`${k.name} ${k.address ?? ""}`);
+    return regionKeys.some((r) => hay.includes(r));
+  };
+
+  // Plain "체인 동네" (no 점): keep Kakao accuracy order (oracle-stable).
+  // "…점" continues below with near-anchor reorder.
   if (!hasBranchPoint) return kakao;
 
   const qCanon = canonicalPlaceName(query.trim());
@@ -456,11 +656,13 @@ export function reorderKakaoByBranchAnchor(
     k,
     i,
     exact: qCanon.length > 0 && canonicalPlaceName(k.name) === qCanon,
+    regionHit: hitHasRegion(k),
     d: distanceMeters(anchor.lat, anchor.lng, k.lat, k.lng),
   }));
   scored.sort((a, b) => {
     if (a.exact !== b.exact) return Number(b.exact) - Number(a.exact);
-    // Branch-point: keep within 1km of anchor above farther Kakao hits.
+    // Prefer region token in name/address (avoids "7번출구" beating "강남역점").
+    if (a.regionHit !== b.regionHit) return Number(b.regionHit) - Number(a.regionHit);
     const aNear = a.d <= STATION_BRANCH_NEAR_M;
     const bNear = b.d <= STATION_BRANCH_NEAR_M;
     if (aNear !== bNear) return Number(bNear) - Number(aNear);
@@ -512,6 +714,7 @@ export function pinExactDbFirst(
 /**
  * Kakao-first merge: Kakao order (+ badges) then our-only appends.
  * Exact DB name within 2km of `origin` is pinned #1 (Kakao twin preferred).
+ * Short queries: distance-reorder only; no exact pin / our-append (no prefix overboost).
  * Does **not** use rankMergedHits / old-engine similarity / typo fill.
  */
 export function mergeKakaoFirst(
@@ -522,8 +725,24 @@ export function mergeKakaoFirst(
   limit: number = RESULT_LIMIT,
   origin: { lat: number; lng: number } | null = null,
 ): OurHit[] {
+  if (isShortKeywordQuery(query)) {
+    // Keep Kakao accuracy order (bias already applied at fetch). No exact-pin /
+    // our-append — those over-boost weak prefixes on 1–2 char queries.
+    const enrichedShort = enrichKakaoWithPinmap(kakao, ours, saved);
+    return enrichedShort.slice(0, Math.max(limit, enrichedShort.length));
+  }
   const byAnchor = reorderKakaoByBranchAnchor(kakao, query, origin);
-  const exact = pickExactNearOrigin(ours, query, origin, saved);
+  let exact = pickExactNearOrigin(ours, query, origin, saved);
+  // Region+name: if Kakao #1's *name* already carries a region token, keep it
+  // (oracle-stable). Address-only 강남구 hits still allow exact pin rescue.
+  if (exact && isRegionBranchQuery(query) && byAnchor[0]) {
+    const { regionTokens } = parseRegionNameQuery(query);
+    const hay = canonicalPlaceName(byAnchor[0].name);
+    const kakaoHasRegion = regionTokens.some(
+      (t) => t.length >= 2 && hay.includes(canonicalPlaceName(t)),
+    );
+    if (kakaoHasRegion) exact = null;
+  }
   const { kakao: orderedKakao, pinnedOur } = pinExactDbFirst(byAnchor, exact);
   const enriched = enrichKakaoWithPinmap(orderedKakao, ours, saved);
   const extras = appendOurOnlyHits(enriched, ours, query, PINMAP_APPEND_MAX).filter(

@@ -7,16 +7,23 @@ import {
   PINMAP_APPEND_MAX,
   appendOurOnlyHits,
   classifyKakaoFailure,
+  hangulChoseong,
   hitContainsAllTokens,
+  isChoseongOnlyQuery,
   isExactDbNameMatch,
+  isNonsenseRepeatQuery,
+  isShortKeywordQuery,
+  isRegionBranchQuery,
   mergeKakaoFirst,
   pickExactNearOrigin,
   queryTokens,
+  reorderKakaoByDistance,
   STATION_BRANCH_NEAR_M,
   isStationBranchPointQuery,
   reorderKakaoByBranchAnchor,
   resolveSearchBias,
   stripBranchPointSuffixes,
+  suggestChoseongExpansion,
   suggestFamousTypoCorrection,
 } from "@/lib/adminMapSearchKf";
 import { parseRegionNameQuery, peelBranchPointToken } from "@/lib/adminMapSearch";
@@ -215,7 +222,7 @@ test("mergeKakaoFirst: exact DB within 2km pins Kakao twin as #1 (no dup)", () =
   assert.equal(out.filter((h) => h.kind === "kakao" && (h as KakaoKeywordHit).id === "k2").length, 1);
 });
 
-test("mergeKakaoFirst: exact our-only row becomes #1 when Kakao has no twin", () => {
+test("mergeKakaoFirst: region+name pins when Kakao #1 lacks region token", () => {
   const origin = { lat: 37.5446, lng: 127.056 }; // 성수
   const ours = [
     place({
@@ -233,7 +240,53 @@ test("mergeKakaoFirst: exact our-only row becomes #1 when Kakao has no twin", ()
   const out = mergeKakaoFirst(k, ours, "메가커피 성수", [], 15, origin);
   assert.equal(out[0]?.kind, "place");
   assert.equal((out[0] as OurPlaceHit).id, "mega");
-  assert.equal((out[1] as KakaoKeywordHit).id, "wrong");
+});
+
+test("mergeKakaoFirst: region+name keeps Kakao #1 when it has region token", () => {
+  const origin = { lat: 37.556, lng: 126.91 };
+  const ours = [
+    place({
+      id: "mega",
+      name: "메가엠지씨커피",
+      branch: "망원점",
+      lat: 37.5565,
+      lng: 126.908,
+      address: "서울 마포구 망원동",
+    }),
+  ];
+  const k = [
+    kakao({
+      id: "k1",
+      name: "메가MGC커피 망원우체국사거리점",
+      lat: 37.5564,
+      lng: 126.9085,
+      address: "서울 마포구 망원동",
+    }),
+    kakao({ id: "k2", name: "메가MGC커피 홍대입구역점", lat: 37.557, lng: 126.925 }),
+  ];
+  const out = mergeKakaoFirst(k, ours, "메가커피 망원", [], 15, origin);
+  assert.equal(out[0]?.kind, "kakao");
+  assert.equal((out[0] as KakaoKeywordHit).id, "k1");
+});
+
+test("mergeKakaoFirst: exact our-only pins for single-token brand", () => {
+  const origin = { lat: 37.5446, lng: 127.056 };
+  const ours = [
+    place({
+      id: "mega",
+      name: "메가엠지씨커피",
+      branch: "성수역점",
+      lat: 37.5446,
+      lng: 127.056,
+      address: "서울 성동구 성수동",
+    }),
+  ];
+  const k = [
+    kakao({ id: "wrong", name: "메가MGC커피 서울숲공원점", lat: 37.56, lng: 126.92 }),
+  ];
+  const out = mergeKakaoFirst(k, ours, "메가커피", [], 15, origin);
+  assert.equal(out[0]?.kind, "place");
+  assert.equal((out[0] as OurPlaceHit).id, "mega");
 });
 
 test("peelBranchPointToken / parseRegionNameQuery: …점 → region anchor", () => {
@@ -289,6 +342,84 @@ test("suggestFamousTypoCorrection: edit-distance 1 for chain / landmark only", (
     ]),
     "홍대입구역",
   );
+});
+
+test("isNonsenseRepeatQuery: repeated tokens / syllables → empty", () => {
+  assert.equal(isNonsenseRepeatQuery("없음없음없음없음없음"), true);
+  assert.equal(isNonsenseRepeatQuery("가가가가가가"), true);
+  assert.equal(isNonsenseRepeatQuery("xyxyxyxyxyxy"), true);
+  assert.equal(isNonsenseRepeatQuery("스타벅스"), false);
+  assert.equal(isNonsenseRepeatQuery("메가커피 망원"), false);
+  assert.equal(isNonsenseRepeatQuery("asdfghjklzxcvbnm"), false);
+});
+
+test("isChoseongOnlyQuery / hangulChoseong / suggestChoseongExpansion", () => {
+  assert.equal(isChoseongOnlyQuery("ㅅㅌㅂㅅ"), true);
+  assert.equal(isChoseongOnlyQuery("ㄱㅂㄱ"), true);
+  assert.equal(isChoseongOnlyQuery("스타벅스"), false);
+  assert.equal(isChoseongOnlyQuery("ㅅㅌㅂㅅ 강남"), false);
+  assert.equal(hangulChoseong("스타벅스"), "ㅅㅌㅂㅅ");
+  assert.equal(hangulChoseong("메가엠지씨커피"), "ㅁㄱㅇㅈㅆㅋㅍ");
+  assert.equal(suggestChoseongExpansion("ㅅㅌㅂㅅ"), "스타벅스");
+  assert.equal(suggestChoseongExpansion("ㄱㅂㄱ"), "경복궁");
+  // ㅁㅋㄷㄴㄷ → 맥도날드 (chain alias display)
+  assert.equal(suggestChoseongExpansion("ㅁㅋㄷㄴㄷ"), "맥도날드");
+  assert.equal(suggestChoseongExpansion("스타벅스"), null);
+  assert.equal(suggestChoseongExpansion("ㅋㅋㅋㅋ"), null);
+});
+
+test("isShortKeywordQuery: no our-append; merge keeps Kakao order", () => {
+  assert.equal(isShortKeywordQuery("밥"), true);
+  assert.equal(isShortKeywordQuery("카페"), true);
+  assert.equal(isShortKeywordQuery("스타벅스"), false);
+  assert.deepEqual(appendOurOnlyHits([], [place({ id: "p", name: "빵집근처" })], "빵"), []);
+  const origin = { lat: 37.5563, lng: 126.9236 };
+  const a = kakao({ id: "a", name: "빵A", lat: 37.58, lng: 127.0 });
+  const b = kakao({ id: "b", name: "빵B", lat: 37.5564, lng: 126.9237 });
+  const out = mergeKakaoFirst([a, b], [place({ id: "p", name: "빵집근처" })], "빵", [], 15, origin);
+  assert.equal(out[0]?.kind, "kakao");
+  assert.equal((out[0] as KakaoKeywordHit).id, "a");
+  assert.equal(out.length, 2);
+  const origin2 = { lat: 37.5563, lng: 126.9236 };
+  assert.equal(reorderKakaoByDistance([a, b], origin2)[0]?.id, "b");
+});
+
+test("isRegionBranchQuery / reorderKakaoByBranchAnchor: dong without 점 keeps order; 점 reorders", () => {
+  assert.equal(isRegionBranchQuery("메가커피 망원"), true);
+  assert.equal(isRegionBranchQuery("투썸플레이스 합정"), true);
+  assert.equal(isRegionBranchQuery("스타벅스 강남역점"), true);
+  assert.equal(isRegionBranchQuery("스타벅스"), false);
+  const anchor = { lat: 37.556, lng: 126.91 }; // 망원
+  const far = kakao({
+    id: "far",
+    name: "메가MGC커피 홍대입구역점",
+    lat: 37.557,
+    lng: 126.925,
+  });
+  const near = kakao({
+    id: "near",
+    name: "메가MGC커피 망원우체국사거리점",
+    lat: 37.5565,
+    lng: 126.908,
+  });
+  // No 점 → preserve Kakao accuracy order
+  const out = reorderKakaoByBranchAnchor([far, near], "메가커피 망원", anchor);
+  assert.equal(out[0]?.id, "far");
+  // With 점: region token in name beats bare near miss
+  const named = kakao({
+    id: "named",
+    name: "메가MGC커피 망원중앙점",
+    lat: 37.557,
+    lng: 126.911,
+  });
+  const anon = kakao({
+    id: "anon",
+    name: "메가MGC커피 7번출구",
+    lat: 37.5561,
+    lng: 126.9105,
+  });
+  const out2 = reorderKakaoByBranchAnchor([anon, named], "메가커피 망원점", anchor);
+  assert.equal(out2[0]?.id, "named");
 });
 
 test("mergeKakaoFirst: does not pin typo / beyond 2km", () => {
