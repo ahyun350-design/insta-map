@@ -34,10 +34,10 @@ export const SHOP_ZOOM_CAP_BANDS: readonly CapBand[] = [
     layerIds: ["shop_poi_label_z14", "sangga_shop_label_z14"],
   },
   {
-    // Naver-like: ~15 general place labels / screen at z15; z16+ uses style rank bands.
+    // Naver-like busy hub z15: ~12 general place labels / screen (e2e shopMin≥5).
     minZoom: 15,
     maxZoom: 16,
-    max: 15,
+    max: 12,
     layerIds: ["shop_poi_label_z15", "sangga_shop_label_z15"],
   },
 ];

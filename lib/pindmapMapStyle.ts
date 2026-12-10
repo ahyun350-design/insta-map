@@ -4581,7 +4581,8 @@ export async function buildPindmapStyle(
       type: "symbol",
       source: KOREA_PLACES_EXTRA_SOURCE,
       "source-layer": "apt_complex",
-      minzoom: 14,
+      // z17+ only — avoids overlapping large-apt labels in dense mid zooms.
+      minzoom: 17,
       // Tiny footprints → before shops (yield). OSM apt wings are often <150m².
       filter: ["<", ["to-number", ["coalesce", ["get", "area_m2"], 0]], 150],
       layout: {
@@ -4589,7 +4590,7 @@ export async function buildPindmapStyle(
         "text-font": ["Noto Sans Regular"],
         "text-size": 10.5,
         "text-max-width": 8,
-        "text-padding": PLACE_TEXT_PADDING,
+        "text-padding": 4,
         "text-variable-anchor": [...PLACE_VARIABLE_ANCHOR],
         "text-optional": true,
         "text-allow-overlap": false,
@@ -4675,7 +4676,7 @@ export async function buildPindmapStyle(
         "text-font": ["Noto Sans Regular"],
         "text-size": 11,
         "text-max-width": 8,
-        "text-padding": PLACE_TEXT_PADDING,
+        "text-padding": 3,
         "text-variable-anchor": [...PLACE_VARIABLE_ANCHOR],
         "text-optional": true,
         "text-allow-overlap": false,

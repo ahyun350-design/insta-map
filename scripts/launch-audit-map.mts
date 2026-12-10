@@ -9,6 +9,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import { chromium, devices } from "@playwright/test";
+import { MEASURE_VIEWPORT_JS } from "./label-measure-core.mjs";
 
 const ROOT = process.cwd();
 const BASE = (process.env.PLAYWRIGHT_BASE_URL || "http://127.0.0.1:3000").replace(/\/$/, "");
@@ -47,8 +48,15 @@ type Metrics = {
   label_count: number;
   /** Legacy: clipped boxes + same-name cross-layer AABB (unchanged scoring). */
   overlap_or_clip: number;
-  /** True text–text AABB overlaps (any two named labels; target 0). */
+  /** Legacy AABB: any two named Point symbols (includes icon-only). */
   text_text_overlap: number;
+  /** Corrected: MapLibre-placed text + HTML marker text only. */
+  label_count_placed: number;
+  /** Corrected: text–text AABB overlaps on placed text + HTML markers (target 0). */
+  text_text_overlap_placed: number;
+  /** Symbols whose icon placed while text was hidden via text-optional. */
+  icon_only_count: number;
+  html_marker_text_count: number;
   place_icons: number;
   buildings: boolean;
   road_name_count: number;
@@ -59,88 +67,12 @@ type Metrics = {
 
 const csvEscape = (s: string) => (/[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s);
 
-async function measureViewport(page: import("@playwright/test").Page): Promise<Omit<Metrics, "place_id" | "place" | "zoom" | "shot" | "render_ms" | "problem_score"> & { render_ms: number }> {
-  // String source avoids tsx injecting __name into the browser context.
-  return page.evaluate(`(async () => {
-    const map = window.__PINDMAP_PREVIEW_MAP__;
-    if (!map) {
-      return { label_count: 0, overlap_or_clip: 0, text_text_overlap: 0, place_icons: 0, buildings: false, road_name_count: 0, subway_station_count: 0, render_ms: 0 };
-    }
-    const t0 = performance.now();
-    await new Promise((resolve) => {
-      map.once("idle", resolve);
-      setTimeout(resolve, 4000);
-    });
-    const render_ms = Math.round(performance.now() - t0);
-    const layers = (map.getStyle?.()?.layers || [])
-      .filter((l) => l.type === "symbol")
-      .map((l) => l.id)
-      .filter((id) => {
-        try { return map.getLayoutProperty(id, "visibility") !== "none" && !!map.getLayer(id); }
-        catch (e) { return false; }
-      });
-    const feats = layers.length ? map.queryRenderedFeatures({ layers }) : [];
-    const canvas = map.getCanvas?.();
-    const W = canvas?.width ? canvas.width / (window.devicePixelRatio || 1) : 390;
-    const H = canvas?.height ? canvas.height / (window.devicePixelRatio || 1) : 844;
-    const boxes = [];
-    let place_icons = 0;
-    let road_name_count = 0;
-    for (const f of feats) {
-      const p = f.properties || {};
-      const name = String(p["name:ko"] || p.name || p.ref || "").trim();
-      const layer = String(f.layer?.id || "");
-      const g = f.geometry;
-      if (!g || g.type !== "Point") continue;
-      const pt = map.project(g.coordinates);
-      const w = Math.max(16, Math.min(120, (name.length || 2) * 7));
-      const h = 16;
-      const x0 = pt.x - w / 2, y0 = pt.y - h / 2, x1 = pt.x + w / 2, y1 = pt.y + h / 2;
-      const clipped = x0 < 0 || y0 < 0 || x1 > W || y1 > H;
-      if (name) boxes.push({ name, layer, x0, y0, x1, y1, clipped });
-      if (/shop|poi|sangga|place|landmark|icon/i.test(layer)) place_icons += 1;
-      if (/road_name|highway.*name|street_name/i.test(layer)) road_name_count += 1;
-    }
-    const roadLayers = layers.filter((id) => /road.*name|highway.*name|street.*name|road_label/i.test(id));
-    if (roadLayers.length) {
-      try {
-        road_name_count = map.queryRenderedFeatures({ layers: roadLayers }).filter((f) => {
-          const n = String(f.properties?.["name:ko"] || f.properties?.name || "").trim();
-          return !!n;
-        }).length;
-      } catch (e) {}
-    }
-    let overlap_or_clip = boxes.filter((b) => b.clipped).length;
-    let text_text_overlap = 0;
-    for (let i = 0; i < boxes.length; i++) {
-      for (let j = i + 1; j < boxes.length; j++) {
-        const A = boxes[i], B = boxes[j];
-        const ox = Math.min(A.x1, B.x1) - Math.max(A.x0, B.x0);
-        const oy = Math.min(A.y1, B.y1) - Math.max(A.y0, B.y0);
-        if (ox > 2 && oy > 2) {
-          text_text_overlap += 1;
-          // Legacy metric: same-name across different layers only.
-          if (A.layer !== B.layer && A.name.replace(/\\s+/g, "") === B.name.replace(/\\s+/g, "")) {
-            overlap_or_clip += 1;
-          }
-        }
-      }
-    }
-    const buildingKr = map.getLayer("building_kr_fill") ? map.queryRenderedFeatures({ layers: ["building_kr_fill"] }).length : 0;
-    const buildingOmt = map.getLayer("building") ? map.queryRenderedFeatures({ layers: ["building"] }).length : 0;
-    const subwayLayers = ["subway_overlay_station", "subway_overlay_station_transfer"].filter((id) => map.getLayer(id));
-    const subway_station_count = subwayLayers.length ? map.queryRenderedFeatures({ layers: subwayLayers }).length : 0;
-    return {
-      label_count: boxes.length,
-      overlap_or_clip,
-      text_text_overlap,
-      place_icons,
-      buildings: buildingKr + buildingOmt > 0,
-      road_name_count,
-      subway_station_count,
-      render_ms,
-    };
-  })()`) as Promise<Omit<Metrics, "place_id" | "place" | "zoom" | "shot" | "render_ms" | "problem_score"> & { render_ms: number }>;
+async function measureViewport(
+  page: import("@playwright/test").Page,
+): Promise<Omit<Metrics, "place_id" | "place" | "zoom" | "shot" | "problem_score">> {
+  return page.evaluate(MEASURE_VIEWPORT_JS) as Promise<
+    Omit<Metrics, "place_id" | "place" | "zoom" | "shot" | "problem_score">
+  >;
 }
 
 async function main() {
@@ -189,6 +121,10 @@ async function main() {
         label_count: m.label_count,
         overlap_or_clip: m.overlap_or_clip,
         text_text_overlap: m.text_text_overlap,
+        label_count_placed: m.label_count_placed,
+        text_text_overlap_placed: m.text_text_overlap_placed,
+        icon_only_count: m.icon_only_count,
+        html_marker_text_count: m.html_marker_text_count,
         place_icons: m.place_icons,
         buildings: m.buildings,
         road_name_count: m.road_name_count,
@@ -315,6 +251,8 @@ async function main() {
       const labels = arr.reduce((s, x) => s + x.label_count, 0);
       const overlaps = arr.reduce((s, x) => s + x.overlap_or_clip, 0);
       const textOverlaps = arr.reduce((s, x) => s + x.text_text_overlap, 0);
+      const placedLabels = arr.reduce((s, x) => s + x.label_count_placed, 0);
+      const placedOverlaps = arr.reduce((s, x) => s + x.text_text_overlap_placed, 0);
       return {
         place_id: id,
         place: arr[0]!.place,
@@ -322,6 +260,8 @@ async function main() {
         label_sum: labels,
         overlap_sum: overlaps,
         text_text_overlap_sum: textOverlaps,
+        label_placed_sum: placedLabels,
+        text_text_overlap_placed_sum: placedOverlaps,
         buildings_any: arr.some((x) => x.buildings),
         render_ms_max: Math.max(...arr.map((x) => x.render_ms)),
       };
@@ -336,6 +276,10 @@ async function main() {
     "label_count",
     "overlap_or_clip",
     "text_text_overlap",
+    "label_count_placed",
+    "text_text_overlap_placed",
+    "icon_only_count",
+    "html_marker_text_count",
     "place_icons",
     "buildings",
     "road_name_count",
@@ -354,6 +298,10 @@ async function main() {
         r.label_count,
         r.overlap_or_clip,
         r.text_text_overlap,
+        r.label_count_placed,
+        r.text_text_overlap_placed,
+        r.icon_only_count,
+        r.html_marker_text_count,
         r.place_icons,
         r.buildings,
         r.road_name_count,

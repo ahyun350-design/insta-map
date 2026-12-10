@@ -108,6 +108,7 @@ import {
 } from "./mapPoiTap";
 import { installShopZoomCap } from "./shopZoomCap";
 import { installLabelDupHide } from "./labelDupHide";
+import { installHtmlMarkerOverlapHide } from "./htmlMarkerOverlapHide";
 import { LABEL_SORT, searchLabelSortKeyExpr } from "./labelSortKeys";
 import {
   composeMapCanvasToJpeg,
@@ -256,6 +257,7 @@ export class MapLibreMapAdapter implements CompactMapSurface, ExpandedMapSurface
   /** DOM photo / badge overlays — expanded mode, refreshed on moveend only. */
   private photoMarkers = new Map<string, maplibregl.Marker>();
   private photoFailedIds = new Set<string>();
+  private htmlMarkerOverlapRefresh: (() => void) | null = null;
   private fallbackTimer: number | null = null;
   private firstTileSeen = false;
   private styleReady = false;
@@ -648,6 +650,12 @@ export class MapLibreMapAdapter implements CompactMapSurface, ExpandedMapSurface
       }
       this.touchCleanups.push(installShopZoomCap(map));
       this.touchCleanups.push(installLabelDupHide(map));
+      const htmlOverlap = installHtmlMarkerOverlapHide(map);
+      this.htmlMarkerOverlapRefresh = htmlOverlap.refresh;
+      this.touchCleanups.push(() => {
+        this.htmlMarkerOverlapRefresh = null;
+        htmlOverlap.dispose();
+      });
       // Defer landmarks + shop POI labels until first idle (faster basemap first paint).
       const styleLayers = map.getStyle()?.layers ?? [];
       for (const layer of styleLayers) {
@@ -1172,7 +1180,8 @@ export class MapLibreMapAdapter implements CompactMapSurface, ExpandedMapSurface
         "text-anchor": "top",
         "text-max-width": 8,
         "text-allow-overlap": false,
-        "text-optional": true,
+        "text-ignore-placement": false,
+        "text-optional": false,
         "symbol-sort-key": LABEL_SORT.saved,
       },
       paint: {
@@ -1195,6 +1204,7 @@ export class MapLibreMapAdapter implements CompactMapSurface, ExpandedMapSurface
         "text-anchor": "top",
         "text-max-width": 8,
         "text-allow-overlap": false,
+        "text-ignore-placement": false,
         "text-optional": true,
         "symbol-sort-key": LABEL_SORT.saved,
       },
@@ -1314,7 +1324,9 @@ export class MapLibreMapAdapter implements CompactMapSurface, ExpandedMapSurface
         "text-anchor": "top",
         "text-offset": [0, 0.15],
         "text-max-width": 8,
+        // Top of style stack → beats all basemap labels; text-optional keeps icons if two search labels collide.
         "text-allow-overlap": false,
+        "text-ignore-placement": false,
         "text-optional": true,
       },
       paint: {
@@ -1872,6 +1884,7 @@ export class MapLibreMapAdapter implements CompactMapSurface, ExpandedMapSurface
 
     this.applyPhotoHideFilter([...photoIds]);
     this.syncPhotoMarkerSelectedStyle();
+    this.htmlMarkerOverlapRefresh?.();
   }
 
   private async applyPins(pins: CompactPinInput[]) {
