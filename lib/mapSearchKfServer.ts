@@ -64,6 +64,8 @@ export type RunMapSearchKfInput = {
   limit?: number;
   /** When true, do not re-search Kakao with a typo suggestion (original-query button). */
   skipTypoCorrection?: boolean;
+  /** Admin-only: prefetch saved places near biasPoint in parallel with Kakao/DB. */
+  parallelSavedPrefetch?: boolean;
 };
 
 type RpcRow = {
@@ -450,6 +452,50 @@ async function kakaoKeywordSearch(
   }
 }
 
+const SAVED_PREFETCH_PAD_DEG = 0.03;
+
+type SavedPrefetchBox = {
+  minLat: number;
+  maxLat: number;
+  minLng: number;
+  maxLng: number;
+};
+
+async function fetchSavedNearBox(
+  admin: ReturnType<typeof getSupabaseAdmin>,
+  box: SavedPrefetchBox,
+): Promise<SavedPlaceLite[]> {
+  const { data, error } = await admin
+    .from("places")
+    .select("user_id,name,lat,lng")
+    .gte("lat", box.minLat)
+    .lte("lat", box.maxLat)
+    .gte("lng", box.minLng)
+    .lte("lng", box.maxLng)
+    .limit(800);
+  if (error || !data) return [];
+  return data as SavedPlaceLite[];
+}
+
+function pointsInsideBox(
+  points: Array<{ lat: number; lng: number }>,
+  box: SavedPrefetchBox,
+): boolean {
+  if (!points.length) return true;
+  const pad = 100 / 111320;
+  for (const p of points) {
+    if (
+      p.lat - pad < box.minLat ||
+      p.lat + pad > box.maxLat ||
+      p.lng - pad < box.minLng ||
+      p.lng + pad > box.maxLng
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 async function fetchSavedNear(
   admin: ReturnType<typeof getSupabaseAdmin>,
   points: Array<{ lat: number; lng: number }>,
@@ -467,16 +513,12 @@ async function fetchSavedNear(
   }
   const pad = 100 / 111320;
   const lngPad = 100 / (111320 * Math.cos((((minLat + maxLat) / 2) * Math.PI) / 180));
-  const { data, error } = await admin
-    .from("places")
-    .select("user_id,name,lat,lng")
-    .gte("lat", minLat - pad)
-    .lte("lat", maxLat + pad)
-    .gte("lng", minLng - lngPad)
-    .lte("lng", maxLng + lngPad)
-    .limit(800);
-  if (error || !data) return [];
-  return data as SavedPlaceLite[];
+  return fetchSavedNearBox(admin, {
+    minLat: minLat - pad,
+    maxLat: maxLat + pad,
+    minLng: minLng - lngPad,
+    maxLng: maxLng + lngPad,
+  });
 }
 
 export type RunMapSearchKfResult =
@@ -586,6 +628,18 @@ export async function runMapSearchKf(input: RunMapSearchKfInput): Promise<RunMap
     }
   }
 
+  const parallelSavedPrefetch = input.parallelSavedPrefetch === true;
+  const savedPrefetchBox: SavedPrefetchBox | null =
+    parallelSavedPrefetch && biasPoint
+      ? {
+          minLat: biasPoint.lat - SAVED_PREFETCH_PAD_DEG,
+          maxLat: biasPoint.lat + SAVED_PREFETCH_PAD_DEG,
+          minLng: biasPoint.lng - SAVED_PREFETCH_PAD_DEG,
+          maxLng: biasPoint.lng + SAVED_PREFETCH_PAD_DEG,
+        }
+      : null;
+  const savedPrefetchP = savedPrefetchBox ? fetchSavedNearBox(admin, savedPrefetchBox) : null;
+
   const anchorP = areaAnchor(admin, searchQ, mapCenter);
   // "…점": anchor-first Kakao bias + refill. Plain region+name keeps map bias
   // (oracle-stable) while running anchor + Kakao + DB enrichment in parallel.
@@ -595,13 +649,23 @@ export async function runMapSearchKf(input: RunMapSearchKfInput): Promise<RunMap
   let kakao0: Awaited<ReturnType<typeof kakaoKeywordSearch>>;
   let ours: Awaited<ReturnType<typeof fetchOurPlaces>>;
   if (branchPoint) {
-    anchorResolved = await anchorP;
-    kakaoBias = anchorResolved ? { lat: anchorResolved.lat, lng: anchorResolved.lng } : biasPoint;
-    const rpcCenter = anchorResolved ?? biasPoint ?? mapCenter;
-    [kakao0, ours] = await Promise.all([
-      kakaoKeywordSearch(searchQ, kakaoBias, firstKakaoBudget, firstScreenNeed),
-      fetchOurPlaces(admin, searchQ, rpcCenter),
-    ]);
+    if (parallelSavedPrefetch) {
+      const oursP = fetchOurPlaces(admin, searchQ, biasPoint ?? mapCenter);
+      anchorResolved = await anchorP;
+      kakaoBias = anchorResolved ? { lat: anchorResolved.lat, lng: anchorResolved.lng } : biasPoint;
+      [kakao0, ours] = await Promise.all([
+        kakaoKeywordSearch(searchQ, kakaoBias, firstKakaoBudget, firstScreenNeed),
+        oursP,
+      ]);
+    } else {
+      anchorResolved = await anchorP;
+      kakaoBias = anchorResolved ? { lat: anchorResolved.lat, lng: anchorResolved.lng } : biasPoint;
+      const rpcCenter = anchorResolved ?? biasPoint ?? mapCenter;
+      [kakao0, ours] = await Promise.all([
+        kakaoKeywordSearch(searchQ, kakaoBias, firstKakaoBudget, firstScreenNeed),
+        fetchOurPlaces(admin, searchQ, rpcCenter),
+      ]);
+    }
   } else {
     const rpcCenterInitial = biasPoint ?? mapCenter;
     [anchorResolved, kakao0, ours] = await Promise.all([
@@ -701,7 +765,10 @@ export async function runMapSearchKf(input: RunMapSearchKfInput): Promise<RunMap
     ...ours.places.map((h) => ({ lat: h.lat, lng: h.lng })),
   ].slice(0, limit);
   const savedT0 = Date.now();
-  const saved = await fetchSavedNear(admin, points);
+  const saved =
+    savedPrefetchP && savedPrefetchBox && pointsInsideBox(points, savedPrefetchBox)
+      ? await savedPrefetchP
+      : await fetchSavedNear(admin, points);
   const savedMs = Date.now() - savedT0;
   // Exact-name #1 uses region/station anchor when present, else map/my bias.
   const origin = anchorResolved ?? biasPoint;

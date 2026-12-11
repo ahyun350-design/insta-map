@@ -40,9 +40,28 @@ export async function POST(req: Request) {
     myLng: Number(body.myLng),
     limit: Math.max(1, Math.min(30, Number(body.limit) || RESULT_LIMIT)),
     skipTypoCorrection: body.skipTypoCorrection === true,
+    parallelSavedPrefetch: true,
   });
   if (!result.ok) {
     return NextResponse.json({ error: result.error }, { status: 400 });
   }
-  return NextResponse.json(result.data, { headers: { "Cache-Control": "no-store" } });
+  const d = result.data.diag as Record<string, unknown>;
+  const stParts: string[] = [];
+  const pushDur = (name: string, val: unknown) => {
+    const n = Number(val);
+    if (Number.isFinite(n) && n >= 0) stParts.push(`${name};dur=${Math.round(n)}`);
+  };
+  pushDur("total", d.ms);
+  pushDur("db", d.dbMs);
+  pushDur("kakao", d.kakaoMs);
+  pushDur("kakao1", d.kakao1Ms);
+  pushDur("kakao2", d.kakao2Ms);
+  pushDur("saved", d.savedMs);
+  pushDur("merge", d.mergeMs);
+  return NextResponse.json(result.data, {
+    headers: {
+      "Cache-Control": "no-store",
+      ...(stParts.length ? { "Server-Timing": stParts.join(", ") } : {}),
+    },
+  });
 }
