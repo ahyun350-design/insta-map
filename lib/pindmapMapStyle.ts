@@ -25,7 +25,9 @@ import {
   DONG_TEXT,
   GEOJSON_NAME_TEXT,
   ICON_TEXT_RADIAL_OFFSET,
+  IS_CONVENIENCE_EXPR,
   KO_TEXT,
+  KO_TEXT_PLAIN,
   PLACE_TEXT_PADDING,
   PLACE_VARIABLE_ANCHOR,
   POI_NAME_TEXT,
@@ -973,23 +975,21 @@ function shopPoiColor(theme: MapPreviewTheme): unknown {
   return poiCategoryTextColorExpr(theme.id);
 }
 
-/** Same priority ladder as OMT shops; MapLibre lower sort-key places first in practice with layer order. */
+/** Priority ladder (MapLibre 4.7 places LOWER sort-key first): big < food < daily < other < convenience. */
 function shopSortKeyExpr(): unknown {
   return [
-    "-",
+    "+",
     [
       "case",
+      IS_CONVENIENCE_EXPR,
+      1900,
       SHOP_BIG,
-      850,
+      600,
       SHOP_FOOD,
       700,
-      [
-        "any",
-        SHOP_DAILY_NO_CONV,
-        SHOP_CONVENIENCE,
-      ],
-      550,
-      400,
+      SHOP_DAILY_NO_CONV,
+      850,
+      950,
     ],
     ["/", ["to-number", ["coalesce", ["get", "rank"], 999]], 10],
   ];
@@ -1092,7 +1092,7 @@ function appendShopPoiLayers(layers: AnyLayer[], theme: MapPreviewTheme): void {
         ["linear"],
         ["zoom"],
         16,
-        18,
+        28,
         17,
         6,
         18,
@@ -1447,7 +1447,7 @@ function appendSanggaShopLayers(
         SHOP_Z16,
         ["<=", ["to-number", ["coalesce", ["get", "rank"], 999]], 18],
       ],
-      textPadding: 18,
+      textPadding: 28,
     },
     {
       idSuffix: "z17",
@@ -4471,12 +4471,12 @@ export async function buildPindmapStyle(
           [
             "concat",
             "▲ ",
-            KO_TEXT,
+            KO_TEXT_PLAIN,
             " ",
             ["to-string", ["round", ["to-number", ["get", "ele"]]]],
             "m",
           ],
-          ["concat", "▲ ", KO_TEXT],
+          ["concat", "▲ ", KO_TEXT_PLAIN],
         ],
         "text-font": ["Noto Sans Regular"],
         "text-size": [
@@ -4615,7 +4615,8 @@ export async function buildPindmapStyle(
       type: "symbol",
       source: KOREA_PLACES_EXTRA_SOURCE,
       "source-layer": "named_building",
-      minzoom: 16,
+      // General office/building names at z17+ only; landmark buildings use korea_landmark_tier1/2.
+      minzoom: 17,
       layout: {
         "text-field": GEOJSON_NAME_TEXT,
         "text-font": ["Noto Sans Regular"],
@@ -4676,7 +4677,19 @@ export async function buildPindmapStyle(
         "text-font": ["Noto Sans Regular"],
         "text-size": 11,
         "text-max-width": 8,
-        "text-padding": 3,
+        "text-padding": [
+          "interpolate",
+          ["linear"],
+          ["zoom"],
+          14,
+          3,
+          15,
+          6,
+          16,
+          14,
+          17,
+          3,
+        ],
         "text-variable-anchor": [...PLACE_VARIABLE_ANCHOR],
         "text-optional": true,
         "text-allow-overlap": false,
