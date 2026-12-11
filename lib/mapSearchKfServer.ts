@@ -405,10 +405,19 @@ async function kakaoKeywordSearch(
   q: string,
   bias: { lat: number; lng: number } | null,
   maxCalls: number = KAKAO_KF_MAX_CALLS,
-): Promise<{ hits: KakaoKeywordHit[]; calls: number; error: string | null; ms: number; timedOut: boolean }> {
+  needCount: number = KAKAO_KF_PAGE_SIZE,
+): Promise<{
+  hits: KakaoKeywordHit[];
+  calls: number;
+  error: string | null;
+  ms: number;
+  kakao1Ms: number;
+  kakao2Ms: number | null;
+  timedOut: boolean;
+}> {
   const budget = Math.max(0, Math.min(KAKAO_KF_MAX_CALLS, Math.floor(maxCalls)));
   if (budget <= 0) {
-    return { hits: [], calls: 0, error: null, ms: 0, timedOut: false };
+    return { hits: [], calls: 0, error: null, ms: 0, kakao1Ms: 0, kakao2Ms: null, timedOut: false };
   }
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), KAKAO_KF_TIMEOUT_MS);
@@ -418,20 +427,24 @@ async function kakaoKeywordSearch(
     let hits = page1.hits;
     let calls = 1;
     let error = page1.error;
+    let kakao2Ms: number | null = null;
+    // Only fetch page 2 when page 1 did not already satisfy the first-screen need.
     if (
       !error &&
       !page1.isEnd &&
       page1.hits.length >= KAKAO_KF_PAGE_SIZE &&
+      page1.hits.length < needCount &&
       calls < budget
     ) {
       const page2 = await kakaoKeywordPage(q, bias, 2, ac.signal);
+      kakao2Ms = page2.ms;
       calls += 1;
       if (!page2.error) hits = [...hits, ...page2.hits];
       else if (!hits.length) error = page2.error;
     }
     const ms = Date.now() - t0;
     const timedOut = error === "timeout" || ms >= KAKAO_KF_TIMEOUT_MS;
-    return { hits, calls, error, ms, timedOut };
+    return { hits, calls, error, ms, kakao1Ms: page1.ms, kakao2Ms, timedOut };
   } finally {
     clearTimeout(timer);
   }
@@ -575,15 +588,28 @@ export async function runMapSearchKf(input: RunMapSearchKfInput): Promise<RunMap
 
   const anchorP = areaAnchor(admin, searchQ, mapCenter);
   // "…점": anchor-first Kakao bias + refill. Plain region+name keeps map bias
-  // (oracle-stable) while still resolving anchor for merge/RPC center.
-  const anchor = branchPoint ? await anchorP : null;
-  const kakaoBias =
-    branchPoint && anchor ? { lat: anchor.lat, lng: anchor.lng } : biasPoint;
-  const kakaoP = kakaoKeywordSearch(searchQ, kakaoBias, firstKakaoBudget);
-  const anchorResolved = branchPoint ? anchor : await anchorP;
-  const rpcCenter = anchorResolved ?? biasPoint ?? mapCenter;
-  const rpcQuery = searchQ;
-  const [kakao0, ours] = await Promise.all([kakaoP, fetchOurPlaces(admin, rpcQuery, rpcCenter)]);
+  // (oracle-stable) while running anchor + Kakao + DB enrichment in parallel.
+  const firstScreenNeed = Math.min(limit, KAKAO_KF_PAGE_SIZE);
+  let anchorResolved: MapSearchAnchor | null = null;
+  let kakaoBias = biasPoint;
+  let kakao0: Awaited<ReturnType<typeof kakaoKeywordSearch>>;
+  let ours: Awaited<ReturnType<typeof fetchOurPlaces>>;
+  if (branchPoint) {
+    anchorResolved = await anchorP;
+    kakaoBias = anchorResolved ? { lat: anchorResolved.lat, lng: anchorResolved.lng } : biasPoint;
+    const rpcCenter = anchorResolved ?? biasPoint ?? mapCenter;
+    [kakao0, ours] = await Promise.all([
+      kakaoKeywordSearch(searchQ, kakaoBias, firstKakaoBudget, firstScreenNeed),
+      fetchOurPlaces(admin, searchQ, rpcCenter),
+    ]);
+  } else {
+    const rpcCenterInitial = biasPoint ?? mapCenter;
+    [anchorResolved, kakao0, ours] = await Promise.all([
+      anchorP,
+      kakaoKeywordSearch(searchQ, kakaoBias, firstKakaoBudget, firstScreenNeed),
+      fetchOurPlaces(admin, searchQ, rpcCenterInitial),
+    ]);
+  }
 
   let kakao = kakao0;
 
@@ -622,12 +648,14 @@ export async function runMapSearchKf(input: RunMapSearchKfInput): Promise<RunMap
     const remaining = KAKAO_KF_MAX_CALLS - kakao.calls;
     const suggestion = remaining > 0 ? suggestFamousTypoCorrection(searchQ, ours.places) : null;
     if (suggestion && suggestion !== searchQ) {
-      const retry = await kakaoKeywordSearch(suggestion, kakaoBias ?? biasPoint, remaining);
+      const retry = await kakaoKeywordSearch(suggestion, kakaoBias ?? biasPoint, remaining, firstScreenNeed);
       kakao = {
         hits: retry.hits,
         calls: kakao.calls + retry.calls,
         error: retry.error,
         ms: kakao.ms + retry.ms,
+        kakao1Ms: kakao.kakao1Ms,
+        kakao2Ms: retry.kakao1Ms,
         timedOut: kakao.timedOut || retry.timedOut,
       };
       if (retry.hits.length > 0) {
@@ -645,13 +673,15 @@ export async function runMapSearchKf(input: RunMapSearchKfInput): Promise<RunMap
     const stripped = stripBranchPointSuffixes(searchQ);
     if (nearN < 3 && remaining > 0 && stripped && stripped !== searchQ) {
       const refillBias = { lat: anchorResolved.lat, lng: anchorResolved.lng };
-      const refill = await kakaoKeywordSearch(stripped, refillBias, remaining);
+      const refill = await kakaoKeywordSearch(stripped, refillBias, remaining, firstScreenNeed);
       if (!refill.error && refill.hits.length) {
         kakao = {
           hits: mergeKakaoHitsUnique(kakao.hits, refill.hits),
           calls: kakao.calls + refill.calls,
           error: null,
           ms: kakao.ms + refill.ms,
+          kakao1Ms: kakao.kakao1Ms,
+          kakao2Ms: refill.kakao1Ms,
           timedOut: kakao.timedOut || refill.timedOut,
         };
       } else {
@@ -659,6 +689,7 @@ export async function runMapSearchKf(input: RunMapSearchKfInput): Promise<RunMap
           ...kakao,
           calls: kakao.calls + refill.calls,
           ms: kakao.ms + refill.ms,
+          kakao2Ms: refill.kakao1Ms,
           timedOut: kakao.timedOut || refill.timedOut,
         };
       }
@@ -668,11 +699,15 @@ export async function runMapSearchKf(input: RunMapSearchKfInput): Promise<RunMap
   const points = [
     ...kakao.hits.map((h) => ({ lat: h.lat, lng: h.lng })),
     ...ours.places.map((h) => ({ lat: h.lat, lng: h.lng })),
-  ];
+  ].slice(0, limit);
+  const savedT0 = Date.now();
   const saved = await fetchSavedNear(admin, points);
+  const savedMs = Date.now() - savedT0;
   // Exact-name #1 uses region/station anchor when present, else map/my bias.
   const origin = anchorResolved ?? biasPoint;
+  const mergeT0 = Date.now();
   const hits = mergeKakaoFirst(kakao.hits, ours.places, searchQ, saved, limit, origin);
+  const mergeMs = Date.now() - mergeT0;
 
   return {
     ok: true,
@@ -689,6 +724,7 @@ export async function runMapSearchKf(input: RunMapSearchKfInput): Promise<RunMap
         fallbackReason: null,
         anchor: anchorResolved,
         typoCorrection,
+        ...( { kakao1Ms: kakao.kakao1Ms, kakao2Ms: kakao.kakao2Ms, savedMs, mergeMs } as Record<string, unknown> ),
       },
     },
   };

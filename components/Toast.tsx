@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState, createContext, useContext, ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useState, createContext, useContext, ReactNode } from "react";
 
 type ToastType = "success" | "error" | "info";
 
@@ -86,8 +86,51 @@ function ToastItem({
   );
 }
 
+const TOAST_BELOW_SEARCH_GAP_PX = 8;
+
+function measureSearchChromeBottomPx(): number | null {
+  if (typeof document === "undefined") return null;
+  const selectors = [
+    ".expandedMapLibreTopChromeFlow",
+    ".expandedMapLibreSearchPill",
+    '[data-testid="expanded-maplibre-search-input"]',
+  ];
+  for (const sel of selectors) {
+    const el = document.querySelector<HTMLElement>(sel);
+    if (!el) continue;
+    const r = el.getBoundingClientRect();
+    if (r.height > 0 && r.bottom > 0 && r.top < window.innerHeight) {
+      return Math.round(r.bottom + TOAST_BELOW_SEARCH_GAP_PX);
+    }
+  }
+  return null;
+}
+
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<Toast[]>([]);
+  const [dynamicTopPx, setDynamicTopPx] = useState<number | null>(null);
+
+  useLayoutEffect(() => {
+    if (toasts.length === 0) {
+      setDynamicTopPx(null);
+      return;
+    }
+    const update = () => setDynamicTopPx(measureSearchChromeBottomPx());
+    update();
+    const target =
+      document.querySelector<HTMLElement>(".expandedMapLibreTopChromeFlow") ??
+      document.querySelector<HTMLElement>(".expandedMapLibreSearchPill");
+    const ro =
+      target && typeof ResizeObserver !== "undefined"
+        ? new ResizeObserver(update)
+        : null;
+    if (target && ro) ro.observe(target);
+    window.addEventListener("resize", update);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener("resize", update);
+    };
+  }, [toasts.length]);
 
   const dismissToast = useCallback((id: number) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
@@ -116,9 +159,11 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   return (
     <ToastContext.Provider value={{ showToast }}>
       {children}
-      <div style={{
+      <div
+        data-testid="app-toast-container"
+        style={{
         position: "fixed",
-        top: "calc(env(safe-area-inset-top, 0px) + 24px)",
+        top: dynamicTopPx != null ? `${dynamicTopPx}px` : "calc(env(safe-area-inset-top, 0px) + 24px)",
         left: "50%",
         transform: "translateX(-50%)",
         zIndex: 999999,

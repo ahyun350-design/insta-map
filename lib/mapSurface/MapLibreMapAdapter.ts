@@ -2473,6 +2473,7 @@ export class MapLibreMapAdapter implements CompactMapSurface, ExpandedMapSurface
     const map = this.map;
     if (!map) return;
     if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
+    this.moveByUser = false;
     const zoom = kakaoLevelToMapLibreZoom(kakaoLevel);
     const padding = resultCameraPadding(opts);
     const c = map.getCenter();
@@ -2711,6 +2712,7 @@ export class MapLibreMapAdapter implements CompactMapSurface, ExpandedMapSurface
   fitSearchResults(points: MapLatLng[], sheetInsetPx: number) {
     const map = this.map;
     if (!map) return;
+    this.moveByUser = false;
     fitSearchResultsOn(map, points, searchFitPadding(sheetInsetPx));
   }
 
