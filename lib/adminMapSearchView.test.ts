@@ -1,6 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { planSearchCamera, researchOnIdle, shouldShowResearch } from "./adminMapSearchView";
+import {
+  planSearchCamera,
+  researchOnIdle,
+  shouldAutoOpenExactDestination,
+  shouldShowResearch,
+} from "./adminMapSearchView";
 import { resultCameraPadding } from "./mapSurface/cameraPadding";
 
 const MANGWON = { lat: 37.556, lng: 126.9101 };
@@ -44,6 +49,77 @@ test("재검색: app camera moves (result / pin pick, card open, search fit) re-
   assert.deepEqual(researchOnIdle({ hasResults: true, searchView, now: { center: near(0.001), level: 4 }, byUser: true, pendingSearchSync: false }), { show: false, rebase: false });
   // No results: nothing to re-search.
   assert.deepEqual(researchOnIdle({ hasResults: false, searchView, now: far, byUser: true, pendingSearchSync: false }), { show: false, rebase: false });
+  // Programmatic fit before results ref sync: still re-bases and hides button.
+  assert.deepEqual(researchOnIdle({ hasResults: false, searchView, now: far, byUser: false, pendingSearchSync: true }), { show: false, rebase: true });
+});
+
+test("exact destination auto-open (Naver style): destinations open card, shops/chains stay list", () => {
+  assert.equal(
+    shouldAutoOpenExactDestination("협재해수욕장", {
+      kind: "place",
+      name: "협재해수욕장",
+      category: "여행 > 관광,명소 > 해수욕장,해변",
+    }),
+    true,
+  );
+  assert.equal(
+    shouldAutoOpenExactDestination("여의도 한강공원", {
+      kind: "place",
+      name: "여의도한강공원",
+      category: "여행 > 공원 > 도시근린공원",
+    }),
+    true,
+  );
+  assert.equal(
+    shouldAutoOpenExactDestination("서울시청", {
+      kind: "place",
+      name: "서울시청",
+      category: "사회,공공기관 > 지방행정기관 > 시청",
+    }),
+    true,
+  );
+  assert.equal(
+    shouldAutoOpenExactDestination("강남역", {
+      kind: "place",
+      name: "강남역",
+      source: "station",
+      category: "교통,수송 > 지하철,전철",
+    }),
+    true,
+  );
+  // Commercial / shop / chain / generic queries stay on results list
+  assert.equal(
+    shouldAutoOpenExactDestination("스타벅스 강남역점", {
+      kind: "place",
+      name: "스타벅스 강남역점",
+      category: "음식점 > 카페 > 커피전문점",
+    }),
+    false,
+  );
+  assert.equal(
+    shouldAutoOpenExactDestination("홍대 베이커리", {
+      kind: "place",
+      name: "홍대 베이커리",
+      category: "음식점 > 카페 > 제과,베이커리",
+    }),
+    false,
+  );
+  assert.equal(
+    shouldAutoOpenExactDestination("카페", {
+      kind: "place",
+      name: "카페 온",
+      category: "음식점 > 카페",
+    }),
+    false,
+  );
+  assert.equal(
+    shouldAutoOpenExactDestination("협재해수욕장", {
+      kind: "address",
+      name: "협재해수욕장",
+      category: "관광,명소",
+    }),
+    false,
+  );
 });
 
 test("result camera: no bottom inset → no padding key (MapLibre easeTo throws on padding: undefined)", () => {

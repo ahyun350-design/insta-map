@@ -336,7 +336,11 @@ import {
   type MapSearchKfApiResponse,
   type OurHit,
 } from "@/lib/adminMapSearch";
-import { planSearchCamera, researchOnIdle } from "@/lib/adminMapSearchView";
+import {
+  planSearchCamera,
+  researchOnIdle,
+  shouldAutoOpenExactDestination,
+} from "@/lib/adminMapSearchView";
 import {
   filterBuildingPlaces,
   type BuildingPlaceCandidate,
@@ -13568,6 +13572,14 @@ function HomePageContent() {
    */
   const runAdminMergedSearch = useCallback(
     async (trimmed: string, opts?: { skipTypoCorrection?: boolean }) => {
+      try {
+        expandedMapSearchInputRef.current?.blur();
+        if (document.activeElement instanceof HTMLElement) {
+          document.activeElement.blur();
+        }
+      } catch {
+        /* noop */
+      }
       setSelectedPlace(null);
       clearAdminSearchMapPins();
       categoryRequestRef.current += 1;
@@ -13618,6 +13630,7 @@ function HomePageContent() {
       clearSearchResultPins();
       const pinned = rows.filter((p) => Number.isFinite(parseFloat(String(p.y ?? ""))));
       addSearchResultPins(pinned, (place) => openAdminSearchRow(place, "marker-admin-search"));
+      mapSearchResultsRef.current = rows as MapSearchPlaceResult[];
       setMapSearchResults(rows as MapSearchPlaceResult[]);
       mapSearchRestoreRowsRef.current = rows as MapSearchPlaceResult[];
       setMapSearchLoading(false);
@@ -13653,6 +13666,13 @@ function HomePageContent() {
         return;
       }
       prefetchTilesForSearchResults(pinned, 3);
+      // Naver-style exact destination auto-open: open #1 place card directly; back returns to list.
+      if (shouldAutoOpenExactDestination(trimmed, hits[0] ?? null)) {
+        restoreSearchListAfterCardRef.current = true;
+        setIsMapSearchSheetOpen(false);
+        openAdminSearchRow(rows[0]!, "exact-destination-auto");
+        return;
+      }
       const gl = getExpandedMapLibreAdapter(expandedMapRef.current);
       const resultPts = pinned.map((p) => ({
         lat: parseFloat(String(p.y)),
@@ -13799,6 +13819,11 @@ function HomePageContent() {
       if (!trimmed) {
         devLog("[PindMap:search] search blocked - reason: empty_query");
         return;
+      }
+      try {
+        expandedMapSearchInputRef.current?.blur();
+      } catch {
+        /* noop */
       }
       // Admin expanded MapLibre only (rollout 0 → never for general users): our data first.
       if (isExpandedMapLibre(expandedMapRef.current)) {
