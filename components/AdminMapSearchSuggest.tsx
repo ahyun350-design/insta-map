@@ -1,8 +1,9 @@
 "use client";
 
 /**
- * Admin expanded MapLibre search: autocomplete (our data, 200ms debounce, top 8)
- * and this device's recent queries while the field is empty.
+ * Admin expanded MapLibre search: fast autocomplete (direct device Kakao JS SDK first,
+ * <=100ms debounce, Korean IME compositionupdate live search, abort stale requests)
+ * and this device's recent queries immediately on focus while the field is empty.
  * Items keep input focus on pointerdown so the first tap selects (iOS keyboard).
  */
 import { useEffect, useRef, useState } from "react";
@@ -13,12 +14,24 @@ import {
   placeDisplayName,
   type OurHit,
 } from "@/lib/adminMapSearch";
+import { trackSuggestTiming } from "@/lib/mapSurface/mapGlTelemetry";
+
+export type SuggestFetchResult = {
+  hits: OurHit[];
+  path: "client" | "server";
+};
 
 type Props = {
   query: string;
   active: boolean;
+  composing?: boolean;
+  inputAtMs?: number;
   recent: string[];
-  fetchHits: (q: string, limit: number, signal: AbortSignal) => Promise<OurHit[] | null>;
+  fetchHits: (
+    q: string,
+    limit: number,
+    signal: AbortSignal,
+  ) => Promise<SuggestFetchResult | OurHit[] | null>;
   onPickHit: (hit: OurHit, query: string) => void;
   onPickRecent: (q: string) => void;
   onClearRecent: () => void;
@@ -27,6 +40,8 @@ type Props = {
 export function AdminMapSearchSuggest({
   query,
   active,
+  composing = false,
+  inputAtMs,
   recent,
   fetchHits,
   onPickHit,
@@ -34,23 +49,58 @@ export function AdminMapSearchSuggest({
   onClearRecent,
 }: Props) {
   const [hits, setHits] = useState<OurHit[]>([]);
-  const [hitsFor, setHitsFor] = useState("");
+  const [hitsQuery, setHitsQuery] = useState("");
   const fetchRef = useRef(fetchHits);
   fetchRef.current = fetchHits;
+  const reqSeqRef = useRef(0);
+  const composingRef = useRef(composing);
+  composingRef.current = composing;
+  const inputAtRef = useRef(inputAtMs);
+  inputAtRef.current = inputAtMs;
   const q = query.trim();
 
   useEffect(() => {
     if (!active || q.length < 2) {
+      reqSeqRef.current += 1;
       setHits([]);
-      setHitsFor("");
+      setHitsQuery("");
       return;
     }
+    const seq = ++reqSeqRef.current;
     const ctrl = new AbortController();
+    const tInput =
+      typeof inputAtRef.current === "number" && inputAtRef.current > 0
+        ? inputAtRef.current
+        : typeof performance !== "undefined"
+          ? performance.now()
+          : Date.now();
+    const isComposingNow = composingRef.current;
+
     const tid = window.setTimeout(() => {
-      void fetchRef.current(q, SUGGEST_LIMIT, ctrl.signal).then((next) => {
-        if (ctrl.signal.aborted || next == null) return;
-        setHits(next.slice(0, SUGGEST_LIMIT));
-        setHitsFor(q);
+      void fetchRef.current(q, SUGGEST_LIMIT, ctrl.signal).then((raw) => {
+        if (ctrl.signal.aborted || seq !== reqSeqRef.current || raw == null) return;
+        const normalized: SuggestFetchResult = Array.isArray(raw)
+          ? { hits: raw, path: "server" }
+          : raw;
+        const next = normalized.hits.slice(0, SUGGEST_LIMIT);
+        setHits(next);
+        setHitsQuery(q);
+        // Measure input -> list rendered on the next paint frame.
+        const recordPaint = () => {
+          const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+          trackSuggestTiming({
+            ms: Math.max(0, Math.round(now - tInput)),
+            path: normalized.path,
+            composing: isComposingNow ? 1 : 0,
+            hits: next.length,
+            q_len: q.length,
+          });
+        };
+        if (typeof window.requestAnimationFrame === "function") {
+          window.requestAnimationFrame(recordPaint);
+        } else {
+          recordPaint();
+        }
       });
     }, SUGGEST_DEBOUNCE_MS);
     return () => {
@@ -85,7 +135,7 @@ export function AdminMapSearchSuggest({
     );
   }
 
-  if (hitsFor !== q || !hits.length) return null;
+  if (!hits.length) return null;
   return (
     <div className="adminMapSuggest" data-testid="admin-map-suggest" onPointerDown={keepFocus} onMouseDown={keepFocus}>
       <ul className="adminMapSuggestList">
@@ -95,7 +145,7 @@ export function AdminMapSearchSuggest({
               type="button"
               className="adminMapSuggestItem"
               data-testid="admin-map-suggest-item"
-              onClick={() => onPickHit(h, q)}
+              onClick={() => onPickHit(h, hitsQuery || q)}
             >
               <span className="adminMapSuggestName">{h.kind === "address" ? h.roadAddr : placeDisplayName(h)}</span>
               <span className="adminMapSuggestSub">{hitSubtitle(h)}</span>

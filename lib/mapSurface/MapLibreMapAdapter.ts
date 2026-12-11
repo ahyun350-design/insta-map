@@ -27,6 +27,8 @@ import {
   pinImageKey,
   pinMarkerSvg,
   searchResultPinSvg,
+  searchResultPinMockupSvg,
+  type SearchPinMockupVariant,
 } from "@/lib/mapPinImages";
 import {
   buildPindmapStyle,
@@ -49,6 +51,7 @@ import type {
   DiscoverPinInput,
   ExpandedMapSurface,
   MapLatLng,
+  ReparentMapCallbacks,
   TransitMapSegmentInput,
   TransitRouteDrawInput,
   SearchPinInput,
@@ -266,6 +269,8 @@ export class MapLibreMapAdapter implements CompactMapSurface, ExpandedMapSurface
   private touchCleanups: Array<() => void> = [];
   private contextLostHandler: ((ev: Event) => void) | null = null;
   private containerEl: HTMLElement | null = null;
+  private hostEl: HTMLDivElement | null = null;
+  private searchPinVariant: SearchPinMockupVariant = "default";
   private isSurfaceVisibleFn: (() => boolean) | null = null;
   private onContextLostCb: ((info: { hidden: boolean }) => void) | null = null;
   private contextRestoreTimer: number | null = null;
@@ -431,8 +436,16 @@ export class MapLibreMapAdapter implements CompactMapSurface, ExpandedMapSurface
     });
 
     const createT0 = now();
+    const hostEl = document.createElement("div");
+    hostEl.className = "pindmap-gl-host";
+    hostEl.style.width = "100%";
+    hostEl.style.height = "100%";
+    hostEl.style.position = "relative";
+    options.container.appendChild(hostEl);
+    this.hostEl = hostEl;
+
     const map = new maplibregl.Map({
-      container: options.container,
+      container: hostEl,
       style: style as StyleSpecification,
       center: [options.center.lng, options.center.lat],
       zoom: kakaoLevelToMapLibreZoom(options.level),
@@ -476,7 +489,7 @@ export class MapLibreMapAdapter implements CompactMapSurface, ExpandedMapSurface
     if (this.mode === "expanded") map.touchZoomRotate.enableRotation();
     else map.touchZoomRotate.disableRotation();
     this.installEdgeGestureGuard(map);
-    this.installAttribution(options.container);
+    this.installAttribution(hostEl);
     const canvas = map.getCanvas();
     const clearRestoreWait = () => {
       if (this.contextRestoreTimer != null) {
@@ -2682,14 +2695,49 @@ export class MapLibreMapAdapter implements CompactMapSurface, ExpandedMapSurface
     this.setDiscoverPins([]);
   }
 
+  private resolveSearchPinVariant(): SearchPinMockupVariant {
+    if (this.searchPinVariant !== "default") return this.searchPinVariant;
+    try {
+      const w = typeof window !== "undefined"
+        ? (window as unknown as { __PINDMAP_SEARCH_PIN_VARIANT__?: string })
+        : null;
+      const v = w?.__PINDMAP_SEARCH_PIN_VARIANT__;
+      if (v === "A" || v === "B" || v === "C") return v;
+    } catch {
+      /* noop */
+    }
+    return "default";
+  }
+
+  setSearchPinVariant(variant: SearchPinMockupVariant) {
+    this.searchPinVariant = variant;
+    if (this.searchPins.length > 0) {
+      this.setSearchPins(this.searchPins);
+    }
+  }
+
   setSearchPins(pins: SearchPinInput[]) {
     const map = this.map;
     if (!map?.getSource(SEARCH_SOURCE)) return;
     this.searchPinCount = pins.length;
     this.searchPins = pins;
     const seq = ++this.searchPinSeq;
-    const write = () => {
+    const variant = this.resolveSearchPinVariant();
+
+    const write = (iconIds?: Array<string | undefined>) => {
       if (this.destroyed || this.map !== map || seq !== this.searchPinSeq) return;
+      try {
+        if (map.getLayer(SEARCH_LAYER)) {
+          map.setLayoutProperty(SEARCH_LAYER, "icon-anchor", variant === "B" ? "center" : "bottom");
+          map.setLayoutProperty(
+            SEARCH_LAYER,
+            "text-offset",
+            variant === "B" ? [0, 1.35] : [0, 0.15],
+          );
+        }
+      } catch {
+        /* style reloading */
+      }
       (map.getSource(SEARCH_SOURCE) as GeoJSONSource).setData({
         type: "FeatureCollection",
         features: pins.map((p, rank) => ({
@@ -2697,7 +2745,11 @@ export class MapLibreMapAdapter implements CompactMapSurface, ExpandedMapSurface
           properties: {
             id: p.id,
             rank,
-            ...(p.category ? { icon: `search-pin:${p.category}` } : {}),
+            ...(iconIds?.[rank]
+              ? { icon: iconIds[rank] }
+              : p.category
+                ? { icon: `search-pin:${p.category}` }
+                : {}),
             ...(p.label ? { label: p.label } : {}),
           },
           geometry: { type: "Point", coordinates: [p.lng, p.lat] },
@@ -2706,6 +2758,41 @@ export class MapLibreMapAdapter implements CompactMapSurface, ExpandedMapSurface
       this.raiseResultLayers();
       this.setResultDim(pins.length > 0);
     };
+
+    if (variant !== "default" && pins.length > 0) {
+      void import("./poiCategoryIcons")
+        .then(({ poiCategoryIconSvg, addressBadgeSvg }) => {
+          const iconIds: Array<string | undefined> = [];
+          const loads: Array<Promise<void>> = [];
+          pins.forEach((p, rank) => {
+            const catKey = p.category ?? "other";
+            const id =
+              variant === "A"
+                ? `search-pin-A:${rank === 0 ? "top" : "rest"}`
+                : variant === "B"
+                  ? `search-pin-B:${rank === 0 ? "top" : "rest"}:${catKey}`
+                  : `search-pin-C:${rank + 1}`;
+            iconIds[rank] = id;
+            const badgeSvg =
+              variant === "B"
+                ? p.category === "address"
+                  ? addressBadgeSvg()
+                  : poiCategoryIconSvg(p.category ?? "landmark")
+                : undefined;
+            const spec = searchResultPinMockupSvg(variant, { rank, badgeSvg });
+            loads.push(
+              loadMapImageFromSvg(map, id, spec.svg, spec.width, spec.height, this.imageDpr).catch(
+                () => undefined,
+              ),
+            );
+          });
+          return Promise.all(loads).then(() => iconIds);
+        })
+        .catch(() => undefined)
+        .then((iconIds) => write(iconIds));
+      return;
+    }
+
     const cats = [...new Set(pins.map((p) => p.category).filter((c): c is NonNullable<typeof c> => !!c))];
     if (!cats.length) {
       write();
@@ -2727,7 +2814,7 @@ export class MapLibreMapAdapter implements CompactMapSurface, ExpandedMapSurface
         ),
       )
       .catch(() => undefined)
-      .then(write);
+      .then(() => write());
   }
 
   /** Search results + the selected one stay above every POI / label layer. */
@@ -2879,6 +2966,99 @@ export class MapLibreMapAdapter implements CompactMapSurface, ExpandedMapSurface
     }
   }
 
+  /**
+   * Single-instance expand/collapse: move this live MapLibre host subtree into
+   * `targetContainer`, switch mode ("compact" | "expanded"), rebind callbacks,
+   * and run `map.resize()` once synchronously while keeping tiles & GPU state intact.
+   */
+  reparentTo(
+    targetContainer: HTMLElement,
+    nextMode: "compact" | "expanded",
+    callbacks?: ReparentMapCallbacks,
+  ) {
+    const map = this.map;
+    const hostEl = this.hostEl;
+    if (this.destroyed || !map || !hostEl) return;
+
+    const prevMode = this.mode;
+    this.mode = nextMode;
+
+    if (callbacks) {
+      if ("onPinClick" in callbacks) this.onPinClick = callbacks.onPinClick ?? null;
+      if ("onSearchPinClick" in callbacks) this.onSearchPinClick = callbacks.onSearchPinClick ?? null;
+      if ("onCourseStopClick" in callbacks) this.onCourseStopClick = callbacks.onCourseStopClick ?? null;
+      if ("onDiscoverPinClick" in callbacks) this.onDiscoverPinClick = callbacks.onDiscoverPinClick ?? null;
+      if ("onMapPoiClick" in callbacks) {
+        this.onMapPoiClick = nextMode === "expanded" ? (callbacks.onMapPoiClick ?? null) : null;
+      }
+      if ("onMapClickEmpty" in callbacks) this.onMapClickEmpty = callbacks.onMapClickEmpty ?? null;
+      if ("isSurfaceVisible" in callbacks) this.isSurfaceVisibleFn = callbacks.isSurfaceVisible ?? null;
+    }
+    if (nextMode === "compact") {
+      this.onMapPoiClick = null;
+    }
+
+    if (nextMode === "expanded") {
+      try {
+        map.dragRotate.enable();
+        map.touchZoomRotate.enableRotation();
+      } catch {
+        /* noop */
+      }
+    } else {
+      try {
+        map.dragRotate.disable();
+        map.touchZoomRotate.disableRotation();
+        if (Math.abs(map.getBearing()) > 0.5) map.setBearing(0);
+      } catch {
+        /* noop */
+      }
+      // Demoting to compact: clear expanded-only overlays so minimap stays clean.
+      this.clearSearchPins();
+      this.clearFocusMarker();
+      this.clearDiscoverPins();
+      this.clearCourseStops();
+      this.clearPhotoPins();
+      this.setKakaoCredit(false);
+      if (this.directionsChromeActive) {
+        this.setDirectionsChrome({ active: false, restoreCamera: false });
+      }
+    }
+
+    // Update attribution corner class inside hostEl.
+    try {
+      const fromCls = prevMode === "expanded" ? "expandedMapLibreAttrib" : "compactMapLibreAttrib";
+      const toCls = nextMode === "expanded" ? "expandedMapLibreAttrib" : "compactMapLibreAttrib";
+      if (fromCls !== toCls) {
+        const attrEl = hostEl.querySelector<HTMLElement>(`.${fromCls}`);
+        if (attrEl) {
+          attrEl.classList.remove(fromCls);
+          attrEl.classList.add(toCls);
+        }
+      }
+    } catch {
+      /* noop */
+    }
+
+    // Move the live MapLibre host subtree into targetContainer without tearing down WebGL.
+    if (hostEl.parentElement !== targetContainer) {
+      targetContainer.appendChild(hostEl);
+    }
+    this.containerEl = targetContainer;
+
+    // Single synchronous resize before reveal (preserves center, zoom, and loaded tile cache).
+    try {
+      map.resize();
+      map.triggerRepaint();
+    } catch {
+      /* noop */
+    }
+
+    if (nextMode === "expanded") {
+      this.refreshPhotoPins();
+    }
+  }
+
   destroy() {
     // Mark intentional teardown BEFORE remove — MapLibre calls WEBGL_lose_context on remove.
     this.intentionalDestroy = true;
@@ -2935,6 +3115,12 @@ export class MapLibreMapAdapter implements CompactMapSurface, ExpandedMapSurface
       this.notedGlContext = false;
       noteMapGlContextDestroyed();
     }
+    try {
+      this.hostEl?.remove();
+    } catch {
+      /* noop */
+    }
+    this.hostEl = null;
     this.map = null;
     this.containerEl = null;
   }

@@ -93,6 +93,69 @@ export function searchResultPinSvg(badgeSvg: string, navy: string, opts?: { sele
   return `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="40" viewBox="0 0 32 40"><defs><filter id="s" x="-40%" y="-30%" width="180%" height="180%"><feDropShadow dx="0" dy="1.4" stdDeviation="1.3" flood-color="#000000" flood-opacity="0.38"/></filter></defs>${halo}<path filter="url(#s)" d="M16 1.5C8.5 1.5 2.5 7.5 2.5 15c0 10 13.5 23.5 13.5 23.5S29.5 25 29.5 15C29.5 7.5 23.5 1.5 16 1.5z" fill="${navy}" stroke="#ffffff" stroke-width="${selected ? 3 : 2.2}"/><circle cx="16" cy="15" r="10.5" fill="#ffffff"/>${badge}</svg>`;
 }
 
+/** Dev-only mockup variants for search result pins (NOT enabled in production). */
+export type SearchPinMockupVariant = "default" | "A" | "B" | "C";
+
+/**
+ * Dev-only search pin mockup SVG generator:
+ * - A: Naver-style red classic drop pin (no icon, rank #1 emphasized)
+ * - B: Category-colored circular pin + white icon (no navy drop border)
+ * - C: Numbered pin (1, 2, 3... matching result list order)
+ */
+export function searchResultPinMockupSvg(
+  variant: Exclude<SearchPinMockupVariant, "default">,
+  opts: {
+    rank: number;
+    badgeSvg?: string;
+    selected?: boolean;
+  },
+): { svg: string; width: number; height: number } {
+  const isTop = opts.rank === 0;
+  const selected = opts.selected === true;
+
+  if (variant === "A") {
+    const w = selected ? 42 : isTop ? 38 : 28;
+    const h = selected ? 52 : isTop ? 48 : 36;
+    const fill = selected ? "#D32F2F" : isTop ? "#FF3B30" : "#F44336";
+    const halo = selected
+      ? `<circle cx="16" cy="14.5" r="15" fill="#FF3B30" opacity="0.28"/>`
+      : isTop
+        ? `<circle cx="16" cy="14.5" r="14.5" fill="#FF3B30" opacity="0.2"/>`
+        : "";
+    const dotR = isTop || selected ? 5.2 : 4.4;
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 32 40"><defs><filter id="sa" x="-40%" y="-30%" width="180%" height="180%"><feDropShadow dx="0" dy="1.4" stdDeviation="1.4" flood-color="#000000" flood-opacity="0.36"/></filter></defs>${halo}<path filter="url(#sa)" d="M16 1.5C8.8 1.5 3 7.3 3 14.5c0 9.8 13 24 13 24s13-14.2 13-24C29 7.3 23.2 1.5 16 1.5z" fill="${fill}" stroke="#ffffff" stroke-width="${selected ? 2.8 : isTop ? 2.4 : 2}"/><circle cx="16" cy="14.5" r="${dotR}" fill="#ffffff"/></svg>`;
+    return { svg, width: w, height: h };
+  }
+
+  if (variant === "B") {
+    const size = selected ? 40 : isTop ? 36 : 30;
+    const inner = (opts.badgeSvg ?? "")
+      .replace(/^\s*<svg\b[^>]*>/, `<svg x="4" y="4" width="28" height="28" viewBox="0 0 24 24">`)
+      .trim();
+    const halo = selected
+      ? `<circle cx="18" cy="18" r="17.2" fill="#111111" opacity="0.18"/>`
+      : isTop
+        ? `<circle cx="18" cy="18" r="16.8" fill="#111111" opacity="0.1"/>`
+        : "";
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 36 36"><defs><filter id="sb" x="-40%" y="-40%" width="180%" height="180%"><feDropShadow dx="0" dy="1.4" stdDeviation="1.4" flood-color="#000000" flood-opacity="0.32"/></filter></defs>${halo}<g filter="url(#sb)"><circle cx="18" cy="18" r="14.5" fill="#ffffff"/>${inner}<circle cx="18" cy="18" r="14.2" fill="none" stroke="#ffffff" stroke-width="${selected ? 2.6 : 1.8}"/></g></svg>`;
+    return { svg, width: size, height: size };
+  }
+
+  // Variant C: Numbered pin (1, 2, 3...)
+  const num = Math.max(1, opts.rank + 1);
+  const w = selected ? 38 : isTop ? 34 : 28;
+  const h = selected ? 46 : isTop ? 42 : 35;
+  const fill = selected ? "#1A2A7A" : isTop ? "#E53935" : "#262B33";
+  const fontSize = num >= 10 ? 12 : 14;
+  const halo = selected
+    ? `<circle cx="16" cy="14.5" r="15" fill="#1A2A7A" opacity="0.24"/>`
+    : isTop
+      ? `<circle cx="16" cy="14.5" r="14.2" fill="#E53935" opacity="0.18"/>`
+      : "";
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 32 40"><defs><filter id="sc" x="-40%" y="-30%" width="180%" height="180%"><feDropShadow dx="0" dy="1.4" stdDeviation="1.3" flood-color="#000000" flood-opacity="0.36"/></filter></defs>${halo}<path filter="url(#sc)" d="M16 1.5C8.8 1.5 3 7.3 3 14.5c0 9.6 13 23.8 13 23.8s13-14.2 13-23.8C29 7.3 23.2 1.5 16 1.5z" fill="${fill}" stroke="#ffffff" stroke-width="${selected ? 2.8 : 2.2}"/><text x="16" y="19.5" text-anchor="middle" font-family="system-ui,-apple-system,sans-serif" font-size="${fontSize}" font-weight="800" fill="#ffffff">${num}</text></svg>`;
+  return { svg, width: w, height: h };
+}
+
 /** Native my-location ring (~27 pt). */
 export function myLocationMarkerSvg(): string {
   return `<svg xmlns="http://www.w3.org/2000/svg" width="27" height="27" viewBox="0 0 27 27"><circle cx="13.5" cy="13.5" r="11" fill="#1a2a7a" stroke="white" stroke-width="2.5"/><circle cx="13.5" cy="13.5" r="4.5" fill="white"/></svg>`;
