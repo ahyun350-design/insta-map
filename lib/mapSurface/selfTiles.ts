@@ -9,6 +9,7 @@ import maplibregl from "maplibre-gl";
 import { PMTiles } from "pmtiles";
 import {
   isNcpTileHost,
+  markNcpTileHostFailed,
   ncpGlyphsUrlTemplate,
   resolveKoreaArchiveUrl,
 } from "./tileHostExp";
@@ -350,6 +351,23 @@ export function ensureSelfTilesProtocolRegistered(): void {
           // Camera moves abort in-flight Range reads — must not kill self-tiles for the session.
           if (isAbortError(err) || signal.aborted) {
             throw err;
+          }
+          // If NCP primary failed, immediately fall back to Supabase Storage once.
+          if (isNcpTileHost()) {
+            markNcpTileHostFailed();
+            pmtiles = null;
+            inflightZxy.clear();
+            try {
+              const sbTile = await getZxyDeduped(z, x, y, signal);
+              if (sbTile?.data && sbTile.data.byteLength > 0) {
+                selfTileHardFailCount = 0;
+                return { data: copyTileBytes(sbTile.data) };
+              }
+            } catch (sbErr) {
+              if (isAbortError(sbErr) || signal.aborted) {
+                throw sbErr;
+              }
+            }
           }
           selfTileHardFailCount += 1;
           if (selfTileHardFailCount >= SELF_TILE_HARD_FAIL_THRESHOLD) {

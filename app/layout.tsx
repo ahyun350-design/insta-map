@@ -30,6 +30,12 @@ export default function RootLayout({
       <head>
         <link
           rel="preconnect"
+          href="https://kr.object.ncloudstorage.com"
+          crossOrigin="anonymous"
+        />
+        <link rel="dns-prefetch" href="https://kr.object.ncloudstorage.com" />
+        <link
+          rel="preconnect"
           href="https://tiles.openfreemap.org"
           crossOrigin="anonymous"
         />

@@ -2568,6 +2568,54 @@ export class MapLibreMapAdapter implements CompactMapSurface, ExpandedMapSurface
     );
   }
 
+  jumpToCamera(opts: { lat: number; lng: number; zoom: number; bearing?: number }) {
+    this.map?.jumpTo({
+      center: [opts.lng, opts.lat],
+      zoom: opts.zoom,
+      bearing: typeof opts.bearing === "number" && Number.isFinite(opts.bearing) ? opts.bearing : 0,
+    });
+  }
+
+  waitForVisibleRender(maxMs = 150): Promise<void> {
+    const map = this.map;
+    if (!map) return Promise.resolve();
+    try {
+      map.triggerRepaint();
+    } catch {
+      /* noop */
+    }
+    return new Promise((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timer);
+        map.off("idle", onIdle);
+        map.off("render", onRender);
+        resolve();
+      };
+      const onIdle = () => done();
+      const onRender = () => {
+        try {
+          if (map.areTilesLoaded()) done();
+        } catch {
+          /* noop */
+        }
+      };
+      const timer = window.setTimeout(done, Math.max(0, maxMs));
+      try {
+        if (map.loaded() && map.areTilesLoaded()) {
+          window.requestAnimationFrame(done);
+          return;
+        }
+      } catch {
+        /* noop */
+      }
+      map.on("idle", onIdle);
+      map.on("render", onRender);
+    });
+  }
+
   getBearing(): number {
     return this.map?.getBearing() ?? 0;
   }
