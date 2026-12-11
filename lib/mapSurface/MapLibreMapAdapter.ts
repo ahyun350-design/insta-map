@@ -224,6 +224,8 @@ export type CreateCompactMapLibreOptions = {
     lng: number;
     level: number;
   }) => void;
+  /** Fired once as soon as the first basemap tile is loaded & ready to paint (before idle). */
+  onFirstTile?: () => void;
 };
 
 function isElementVisiblyMapped(el: HTMLElement | null | undefined): boolean {
@@ -625,15 +627,38 @@ export class MapLibreMapAdapter implements CompactMapSurface, ExpandedMapSurface
         this.reportFallback(options, "style_error");
       }
     });
+    let firstTileNotified = false;
+    const notifyFirstTile = () => {
+      if (firstTileNotified || this.destroyed) return;
+      firstTileNotified = true;
+      if (typeof options.onFirstTile === "function") {
+        window.requestAnimationFrame(() => {
+          if (this.destroyed) return;
+          try {
+            options.onFirstTile?.();
+          } catch {
+            /* never block */
+          }
+        });
+      }
+    };
     map.on("sourcedata", (e) => {
-      if (
-        e.dataType === "source" &&
-        e.isSourceLoaded &&
+      const tileState = (e as { tile?: { state?: string } }).tile?.state;
+      const isBasemapSource =
         e.sourceId !== PIN_SOURCE &&
         e.sourceId !== "korea_gu_labels" &&
-        e.sourceId !== "pindmap_subway"
+        e.sourceId !== "pindmap_subway";
+      if (
+        e.dataType === "source" &&
+        isBasemapSource &&
+        (e.isSourceLoaded || tileState === "loaded")
       ) {
-        this.firstTileSeen = true;
+        if (e.isSourceLoaded) {
+          this.firstTileSeen = true;
+        }
+        if (e.sourceId === "openmaptiles" || e.isSourceLoaded) {
+          notifyFirstTile();
+        }
       }
     });
 
