@@ -108,6 +108,8 @@ import {
 } from "./mapPoiTap";
 import { installShopZoomCap } from "./shopZoomCap";
 import { installLabelDupHide } from "./labelDupHide";
+import { installHtmlMarkerOverlapHide } from "./htmlMarkerOverlapHide";
+import { LABEL_SORT, searchLabelSortKeyExpr } from "./labelSortKeys";
 import {
   composeMapCanvasToJpeg,
   snapshotBackgroundCss,
@@ -154,7 +156,8 @@ const SEARCH_IMAGE_ID = "pindmap-search-pin";
 /** Faded while search results are on the map (stations / place names / roads excluded). */
 const RESULT_DIM_LAYER =
   /^(shop_poi_label_|sangga_shop_label_|tour_poi_label_|korea_landmark_tier|label_korea_landmark_overlay|landmark_)/;
-const RESULT_DIM_OPACITY = 0.35;
+/** General POI fade while search results are on (Naver-like softer backdrop). */
+const RESULT_DIM_OPACITY = 0.22;
 /** Discover dots only at MapLibre zoom ≥ 11. */
 const DISCOVER_MIN_ZOOM = 11;
 
@@ -254,6 +257,7 @@ export class MapLibreMapAdapter implements CompactMapSurface, ExpandedMapSurface
   /** DOM photo / badge overlays — expanded mode, refreshed on moveend only. */
   private photoMarkers = new Map<string, maplibregl.Marker>();
   private photoFailedIds = new Set<string>();
+  private htmlMarkerOverlapRefresh: (() => void) | null = null;
   private fallbackTimer: number | null = null;
   private firstTileSeen = false;
   private styleReady = false;
@@ -646,6 +650,12 @@ export class MapLibreMapAdapter implements CompactMapSurface, ExpandedMapSurface
       }
       this.touchCleanups.push(installShopZoomCap(map));
       this.touchCleanups.push(installLabelDupHide(map));
+      const htmlOverlap = installHtmlMarkerOverlapHide(map);
+      this.htmlMarkerOverlapRefresh = htmlOverlap.refresh;
+      this.touchCleanups.push(() => {
+        this.htmlMarkerOverlapRefresh = null;
+        htmlOverlap.dispose();
+      });
       // Defer landmarks + shop POI labels until first idle (faster basemap first paint).
       const styleLayers = map.getStyle()?.layers ?? [];
       for (const layer of styleLayers) {
@@ -1164,16 +1174,18 @@ export class MapLibreMapAdapter implements CompactMapSurface, ExpandedMapSurface
       filter: [">=", ["get", "user_count"], 10],
       layout: {
         "text-field": ["get", "name"],
-        "text-font": ["Noto Sans Regular"],
+        "text-font": ["Noto Sans Bold"],
         "text-size": 11,
         "text-offset": [0, 1.1],
         "text-anchor": "top",
         "text-max-width": 8,
         "text-allow-overlap": false,
-        "text-optional": true,
+        "text-ignore-placement": false,
+        "text-optional": false,
+        "symbol-sort-key": LABEL_SORT.saved,
       },
       paint: {
-        "text-color": neon ? "#C9CEF5" : "#3A4155",
+        "text-color": neon ? "#E8ECFF" : "#1A1A1A",
         "text-halo-color": neon ? "#0E1230" : "#ffffff",
         "text-halo-width": 1.35,
       },
@@ -1186,16 +1198,18 @@ export class MapLibreMapAdapter implements CompactMapSurface, ExpandedMapSurface
       filter: ["<", ["get", "user_count"], 10],
       layout: {
         "text-field": ["get", "name"],
-        "text-font": ["Noto Sans Regular"],
+        "text-font": ["Noto Sans Bold"],
         "text-size": 10.5,
         "text-offset": [0, 1.05],
         "text-anchor": "top",
         "text-max-width": 8,
         "text-allow-overlap": false,
+        "text-ignore-placement": false,
         "text-optional": true,
+        "symbol-sort-key": LABEL_SORT.saved,
       },
       paint: {
-        "text-color": neon ? "#C9CEF5" : "#3A4155",
+        "text-color": neon ? "#E8ECFF" : "#1A1A1A",
         "text-halo-color": neon ? "#0E1230" : "#ffffff",
         "text-halo-width": 1.25,
       },
@@ -1303,17 +1317,20 @@ export class MapLibreMapAdapter implements CompactMapSurface, ExpandedMapSurface
         "icon-anchor": "bottom",
         "icon-allow-overlap": true,
         "icon-ignore-placement": true,
-        "symbol-sort-key": ["get", "rank"],
+        "symbol-sort-key": searchLabelSortKeyExpr() as never,
         "text-field": ["coalesce", ["get", "label"], ""],
         "text-font": ["Noto Sans Bold"],
         "text-size": 12,
         "text-anchor": "top",
         "text-offset": [0, 0.15],
         "text-max-width": 8,
+        // Top of style stack → beats all basemap labels; text-optional keeps icons if two search labels collide.
+        "text-allow-overlap": false,
+        "text-ignore-placement": false,
         "text-optional": true,
       },
       paint: {
-        "text-color": MAP_BRAND_NAVY,
+        "text-color": "#111111",
         "text-halo-color": "#ffffff",
         "text-halo-width": 1.6,
       },
@@ -1867,6 +1884,7 @@ export class MapLibreMapAdapter implements CompactMapSurface, ExpandedMapSurface
 
     this.applyPhotoHideFilter([...photoIds]);
     this.syncPhotoMarkerSelectedStyle();
+    this.htmlMarkerOverlapRefresh?.();
   }
 
   private async applyPins(pins: CompactPinInput[]) {

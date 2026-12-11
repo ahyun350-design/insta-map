@@ -25,7 +25,9 @@ import {
   DONG_TEXT,
   GEOJSON_NAME_TEXT,
   ICON_TEXT_RADIAL_OFFSET,
+  IS_CONVENIENCE_EXPR,
   KO_TEXT,
+  KO_TEXT_PLAIN,
   PLACE_TEXT_PADDING,
   PLACE_VARIABLE_ANCHOR,
   POI_NAME_TEXT,
@@ -66,6 +68,10 @@ const ADMIN_SIGUNGU_NAME_BLOCKLIST: string[] = (() => {
   }
   return [...names];
 })();
+import {
+  LABEL_SORT,
+  subwayLabelSortKeyExpr,
+} from "@/lib/mapSurface/labelSortKeys";
 import {
   poiCategoryIconImageExpr,
   poiCategoryTextColorExpr,
@@ -570,7 +576,7 @@ function appendLandmarkLayers(
         "text-max-width": POI_TEXT_MAX_WIDTH,
         "text-padding": kind === "priority" ? 1 : PLACE_TEXT_PADDING,
         "icon-padding": kind === "priority" ? 0.5 : 1,
-        "text-optional": kind === "priority",
+        "text-optional": true,
         "text-allow-overlap": false,
         "text-ignore-placement": false,
         "icon-allow-overlap": false,
@@ -908,20 +914,22 @@ const SHOP_Z18_REMAINDER: unknown = [
   ],
 ];
 
-/** Shop / 상가 names — kept a step below landmark / anchor text (12.5+). */
+/** Shop / 상가 names — 1–2px below prior size; softer than landmark / anchor. */
 const SHOP_TEXT_SIZE: unknown = [
   "interpolate",
   ["linear"],
   ["zoom"],
   15,
-  10.5,
+  9,
   16,
-  11,
+  9.5,
   17,
-  11.5,
+  10,
   18,
-  12,
+  10.5,
 ];
+/** General place label opacity (icons stay full). */
+const SHOP_TEXT_OPACITY = 0.82;
 
 /** HSL lightness × (1 − amount) for every #RRGGBB literal inside an expression. */
 function darkenHexColors(expr: unknown, amount: number): unknown {
@@ -967,23 +975,21 @@ function shopPoiColor(theme: MapPreviewTheme): unknown {
   return poiCategoryTextColorExpr(theme.id);
 }
 
-/** Same priority ladder as OMT shops; MapLibre lower sort-key places first in practice with layer order. */
+/** Priority ladder (MapLibre 4.7 places LOWER sort-key first): big < food < daily < other < convenience. */
 function shopSortKeyExpr(): unknown {
   return [
-    "-",
+    "+",
     [
       "case",
+      IS_CONVENIENCE_EXPR,
+      1900,
       SHOP_BIG,
-      850,
+      600,
       SHOP_FOOD,
       700,
-      [
-        "any",
-        SHOP_DAILY_NO_CONV,
-        SHOP_CONVENIENCE,
-      ],
-      550,
-      400,
+      SHOP_DAILY_NO_CONV,
+      850,
+      950,
     ],
     ["/", ["to-number", ["coalesce", ["get", "rank"], 999]], 10],
   ];
@@ -1086,7 +1092,7 @@ function appendShopPoiLayers(layers: AnyLayer[], theme: MapPreviewTheme): void {
         ["linear"],
         ["zoom"],
         16,
-        18,
+        28,
         17,
         6,
         18,
@@ -1150,7 +1156,8 @@ function appendShopPoiLayers(layers: AnyLayer[], theme: MapPreviewTheme): void {
         "text-justify": "auto",
         "text-max-width": POI_TEXT_MAX_WIDTH,
         "text-padding": band.textPadding,
-        "text-optional": false,
+        // Hide text when crowded; keep icon if the icon slot wins (Naver-like).
+        "text-optional": true,
         "text-allow-overlap": false,
         "text-ignore-placement": false,
         "icon-allow-overlap": false,
@@ -1160,7 +1167,7 @@ function appendShopPoiLayers(layers: AnyLayer[], theme: MapPreviewTheme): void {
       },
       paint: {
         "text-color": band.minzoom >= 16 ? streetColor : color,
-        "text-opacity": 1,
+        "text-opacity": SHOP_TEXT_OPACITY,
         "text-halo-color": "#FFFFFF",
         "text-halo-width": 1.75,
         "text-halo-blur": 0,
@@ -1330,7 +1337,7 @@ function appendKoreaTourLayers(
           16,
           8,
         ],
-        "text-optional": false,
+        "text-optional": true,
         "text-allow-overlap": false,
         "text-ignore-placement": false,
         "icon-allow-overlap": false,
@@ -1440,7 +1447,7 @@ function appendSanggaShopLayers(
         SHOP_Z16,
         ["<=", ["to-number", ["coalesce", ["get", "rank"], 999]], 18],
       ],
-      textPadding: 18,
+      textPadding: 28,
     },
     {
       idSuffix: "z17",
@@ -1489,17 +1496,21 @@ function appendSanggaShopLayers(
       "text-justify": "auto",
       "text-max-width": POI_TEXT_MAX_WIDTH,
       "text-padding": 2,
-      "text-optional": false,
-      "text-allow-overlap": false,
-      "text-ignore-placement": false,
-      "icon-allow-overlap": false,
-      "icon-ignore-placement": false,
-      "symbol-sort-key": ["+", 2000, ["to-number", ["coalesce", ["get", "rank"], 99]]],
+        "text-optional": true,
+        "text-allow-overlap": false,
+        "text-ignore-placement": false,
+        "icon-allow-overlap": false,
+        "icon-ignore-placement": false,
+        "symbol-sort-key": [
+        "+",
+        LABEL_SORT.shopHidden,
+        ["to-number", ["coalesce", ["get", "rank"], 99]],
+      ],
       "symbol-z-order": "source",
     },
     paint: {
       "text-color": streetColor,
-      "text-opacity": 1,
+      "text-opacity": SHOP_TEXT_OPACITY,
       "text-halo-color": "#FFFFFF",
       "text-halo-width": 1.75,
       "text-halo-blur": 0,
@@ -1529,7 +1540,7 @@ function appendSanggaShopLayers(
         "text-justify": "auto",
         "text-max-width": POI_TEXT_MAX_WIDTH,
         "text-padding": band.textPadding,
-        "text-optional": false,
+        "text-optional": true,
         "text-allow-overlap": false,
         "text-ignore-placement": false,
         "icon-allow-overlap": false,
@@ -1539,7 +1550,7 @@ function appendSanggaShopLayers(
       },
       paint: {
         "text-color": band.minzoom >= 16 ? streetColor : color,
-        "text-opacity": 1,
+        "text-opacity": SHOP_TEXT_OPACITY,
         "text-halo-color": "#FFFFFF",
         "text-halo-width": 1.75,
         "text-halo-blur": 0,
@@ -3846,7 +3857,8 @@ export async function buildPindmapStyle(
     layout: {
       visibility: "visible",
       "icon-image": subwayStationIconImageExpr() as never,
-      "icon-size": 1,
+      // Closer to search-result pin visual weight (~32px vs 24px badge).
+      "icon-size": 1.25,
       "icon-padding": 0.5,
       "icon-optional": false,
       "text-field": GEOJSON_NAME_TEXT,
@@ -3864,16 +3876,13 @@ export async function buildPindmapStyle(
         13,
         3,
       ],
+      // Station name+badge stay together and win collision slots.
       "text-optional": false,
       "text-allow-overlap": false,
       "text-ignore-placement": false,
       "icon-allow-overlap": false,
       "icon-ignore-placement": false,
-      "symbol-sort-key": [
-        "-",
-        2200,
-        ["to-number", ["coalesce", ["get", "merged"], 1]],
-      ],
+      "symbol-sort-key": subwayLabelSortKeyExpr(),
       "symbol-z-order": "source",
     },
     paint: {
@@ -3891,7 +3900,7 @@ export async function buildPindmapStyle(
     layout: {
       visibility: "visible",
       "icon-image": subwayStationIconImageExpr() as never,
-      "icon-size": 1,
+      "icon-size": 1.25,
       "icon-padding": 0.5,
       "icon-optional": false,
       "text-field": GEOJSON_NAME_TEXT,
@@ -3906,11 +3915,7 @@ export async function buildPindmapStyle(
       "text-ignore-placement": false,
       "icon-allow-overlap": false,
       "icon-ignore-placement": false,
-      "symbol-sort-key": [
-        "-",
-        2200,
-        ["to-number", ["coalesce", ["get", "merged"], 1]],
-      ],
+      "symbol-sort-key": subwayLabelSortKeyExpr(),
       "symbol-z-order": "source",
     },
     paint: {
@@ -4466,12 +4471,12 @@ export async function buildPindmapStyle(
           [
             "concat",
             "▲ ",
-            KO_TEXT,
+            KO_TEXT_PLAIN,
             " ",
             ["to-string", ["round", ["to-number", ["get", "ele"]]]],
             "m",
           ],
-          ["concat", "▲ ", KO_TEXT],
+          ["concat", "▲ ", KO_TEXT_PLAIN],
         ],
         "text-font": ["Noto Sans Regular"],
         "text-size": [
@@ -4576,7 +4581,8 @@ export async function buildPindmapStyle(
       type: "symbol",
       source: KOREA_PLACES_EXTRA_SOURCE,
       "source-layer": "apt_complex",
-      minzoom: 14,
+      // z17+ only — avoids overlapping large-apt labels in dense mid zooms.
+      minzoom: 17,
       // Tiny footprints → before shops (yield). OSM apt wings are often <150m².
       filter: ["<", ["to-number", ["coalesce", ["get", "area_m2"], 0]], 150],
       layout: {
@@ -4584,7 +4590,7 @@ export async function buildPindmapStyle(
         "text-font": ["Noto Sans Regular"],
         "text-size": 10.5,
         "text-max-width": 8,
-        "text-padding": PLACE_TEXT_PADDING,
+        "text-padding": 4,
         "text-variable-anchor": [...PLACE_VARIABLE_ANCHOR],
         "text-optional": true,
         "text-allow-overlap": false,
@@ -4609,7 +4615,8 @@ export async function buildPindmapStyle(
       type: "symbol",
       source: KOREA_PLACES_EXTRA_SOURCE,
       "source-layer": "named_building",
-      minzoom: 16,
+      // General office/building names at z17+ only; landmark buildings use korea_landmark_tier1/2.
+      minzoom: 17,
       layout: {
         "text-field": GEOJSON_NAME_TEXT,
         "text-font": ["Noto Sans Regular"],
@@ -4670,9 +4677,21 @@ export async function buildPindmapStyle(
         "text-font": ["Noto Sans Regular"],
         "text-size": 11,
         "text-max-width": 8,
-        "text-padding": PLACE_TEXT_PADDING,
+        "text-padding": [
+          "interpolate",
+          ["linear"],
+          ["zoom"],
+          14,
+          3,
+          15,
+          6,
+          16,
+          14,
+          17,
+          3,
+        ],
         "text-variable-anchor": [...PLACE_VARIABLE_ANCHOR],
-        "text-optional": false,
+        "text-optional": true,
         "text-allow-overlap": false,
         "text-ignore-placement": false,
         // Lower sort-key than shops (400–850) → places first; larger area wins
@@ -4691,7 +4710,7 @@ export async function buildPindmapStyle(
         "text-color": aptColor,
         "text-halo-color": "#FFFFFF",
         "text-halo-width": 1.1,
-        "text-opacity": 0.9,
+        "text-opacity": 0.85,
       },
     });
   }
@@ -4741,7 +4760,7 @@ export async function buildPindmapStyle(
         "text-max-width": 8,
         "text-padding": PLACE_TEXT_PADDING,
         "text-variable-anchor": [...ADMIN_VARIABLE_ANCHOR],
-        "text-optional": false,
+        "text-optional": true,
         "text-allow-overlap": false,
         "text-ignore-placement": false,
         // Below stations/landmarks (~200-220), above shops (~850)
@@ -4784,7 +4803,7 @@ export async function buildPindmapStyle(
         "text-max-width": 7,
         "text-padding": PLACE_TEXT_PADDING,
         "text-variable-anchor": [...ADMIN_VARIABLE_ANCHOR],
-        "text-optional": false,
+        "text-optional": true,
         "text-allow-overlap": false,
         "text-ignore-placement": false,
         "symbol-sort-key": [

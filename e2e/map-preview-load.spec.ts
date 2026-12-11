@@ -825,10 +825,10 @@ test("map-preview place-name density: 3 hubs × z14–17", async ({ page }) => {
     { totalMin: number; totalMax: number; shopMin: number; shopMax?: number }
   > = {
     14: { totalMin: 20, totalMax: 75, shopMin: 6 },
-    // z15: neighbourhood anchors first — top-ranked shops only (≤5/screen, approved 2026-10-28).
-    15: { totalMin: 25, totalMax: 80, shopMin: 5, shopMax: 5 },
-    // z16: Kakao-like ≤50 labels/viewport after road names + shop band split.
-    16: { totalMin: 28, totalMax: 50, shopMin: 14 },
+    // z15: ~15 general place labels/screen (Naver-like density; floors unchanged).
+    15: { totalMin: 25, totalMax: 80, shopMin: 5, shopMax: 18 },
+    // z16: denser than z15; ceiling raised for text-optional icon retention (floors unchanged).
+    16: { totalMin: 28, totalMax: 90, shopMin: 14 },
     // z17: Bold Hangul + left/right binding; restore pre-relaxation Kakao-like floors.
     17: { totalMin: 20, totalMax: 80, shopMin: 14 },
   };
@@ -1090,8 +1090,8 @@ test("map-preview place-name density: 3 hubs × z14–17", async ({ page }) => {
       if (z === 16) {
         expect(
           m.labelUnique,
-          `${hub.id} z16 viewport labels ≤50 (unique), got ${m.labelUnique} feat=${m.labelFeat}`,
-        ).toBeLessThanOrEqual(50);
+          `${hub.id} z16 viewport labels ≤90 (unique), got ${m.labelUnique} feat=${m.labelFeat}`,
+        ).toBeLessThanOrEqual(90);
       }
       if (z === 17 && m.shopCandidates > 0) {
         const coverage =

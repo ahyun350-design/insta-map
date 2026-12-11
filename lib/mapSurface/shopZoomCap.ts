@@ -30,13 +30,14 @@ export const SHOP_ZOOM_CAP_BANDS: readonly CapBand[] = [
   {
     minZoom: 14,
     maxZoom: 15,
-    max: 8,
+    max: 10,
     layerIds: ["shop_poi_label_z14", "sangga_shop_label_z14"],
   },
   {
+    // Naver-like busy hub z15: ~12 general place labels / screen (e2e shopMin≥5).
     minZoom: 15,
     maxZoom: 16,
-    max: 5,
+    max: 12,
     layerIds: ["shop_poi_label_z15", "sangga_shop_label_z15"],
   },
 ];
@@ -291,10 +292,20 @@ export function installShopZoomCap(map: MaplibreMap): () => void {
   };
 
   const reconcile = (fromIdle: boolean) => {
-    ensureBase();
     const z = map.getZoom();
     const band = bandForZoom(z);
-    if (!band) return;
+    if (!band) {
+      // Outside cap bands: always drop our filters (ensureBase must not re-hide).
+      clearLayerFilterOwner(map, OWNER);
+      allow = [];
+      allowBand = null;
+      viewKey = "";
+      skip = new Set();
+      rounds = 0;
+      seenLayers.clear();
+      return;
+    }
+    ensureBase();
     const layerIds = band.layerIds.filter((id) => map.getLayer(id));
     if (!layerIds.length) return;
 
