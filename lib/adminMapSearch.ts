@@ -126,7 +126,7 @@ export type AdminSearchRow = {
 };
 
 export const SUGGEST_LIMIT = 8;
-export const SUGGEST_DEBOUNCE_MS = 200;
+export const SUGGEST_DEBOUNCE_MS = 250;
 export const RESULT_LIMIT = 15;
 /** Kakao keyword is called only when ours return fewer rows than this. */
 export const KAKAO_FILL_BELOW = 5;

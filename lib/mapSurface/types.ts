@@ -176,6 +176,10 @@ export type ExpandedMapSurface = CompactMapSurface & {
   /** E2E / QA: exact MapLibre zoom jump (no Kakao level rounding). */
   /** `asUser`: E2E stand-in for a drag / pinch (the move counts as the user's own). */
   jumpToZoom: (lat: number, lng: number, zoom: number, opts?: { asUser?: boolean }) => void;
+  /** Instant camera copy (center + zoom + bearing) with no animation. */
+  jumpToCamera: (opts: { lat: number; lng: number; zoom: number; bearing?: number }) => void;
+  /** Resolves once visible tiles have rendered or after `maxMs` (default 150ms). */
+  waitForVisibleRender: (maxMs?: number) => Promise<void>;
   /** Map rotation (degrees, 0 = north up). */
   getBearing: () => number;
   /** Compass: ease back to north. */

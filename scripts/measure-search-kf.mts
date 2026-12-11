@@ -15,7 +15,13 @@ import {
   type MapKakaoSearchApiResponse,
   type MapSearchApiResponse,
   type MapSearchKfApiResponse,
+  type OurHit,
 } from "../lib/adminMapSearch";
+import {
+  applyClientTopPinRule,
+  isConfidentClientTopHit,
+  mergeServerRowsSmoothly,
+} from "../lib/kakaoClientPlaces";
 import { BRANCH_POINT_QUERIES, CENTER, QUERIES, judge } from "./d2-search-cases.mjs";
 
 const ROOT = process.cwd();
@@ -127,10 +133,57 @@ const measureOne = async (c: Case): Promise<Row> => {
   }
   const kf = await post<MapSearchKfApiResponse>("/api/admin/map-search-kf", body);
   const afterRows = (kf.data?.hits ?? []).map(toSearchRow);
+  // (a) Reproduce direct client Kakao keywordSearch + applyClientTopPinRule
+  const kRaw = await post<MapKakaoSearchApiResponse>("/api/admin/map-kakao-search", body);
+  const kHits: OurHit[] = (kRaw.data?.hits ?? []).map((h) => ({
+    id: h.id,
+    kind: "place",
+    source: "sangga",
+    name: h.name,
+    branch: null,
+    category: h.category,
+    address: h.address,
+    floor: null,
+    lat: h.lat,
+    lng: h.lng,
+    distM: null,
+    score: 100,
+  }));
+  const clientHits = applyClientTopPinRule(c.q, kHits);
+  const clientTopHit = clientHits[0];
+  const confidentInstant = isConfidentClientTopHit(c.q, clientTopHit);
+  const clientTop: Top | null =
+    clientTopHit && "name" in clientTopHit
+      ? { name: clientTopHit.name, addr: clientTopHit.address, lat: clientTopHit.lat, lng: clientTopHit.lng }
+      : null;
+  const clientOk = c.judgeTop(clientTop);
+  // (c) Final displayed rows that the user actually sees after server merge
+  const displayedFirst = confidentInstant
+    ? clientHits.map((h) => ({
+        place_name: "name" in h ? h.name : h.roadAddr,
+        road_address_name: "address" in h ? h.address ?? "" : "",
+        address_name: "address" in h ? h.address ?? "" : "",
+        y: "lat" in h ? String(h.lat) : "",
+        x: "lng" in h ? String(h.lng) : "",
+      }))
+    : [];
+  const finalRows = confidentInstant
+    ? mergeServerRowsSmoothly(displayedFirst as typeof afterRows, afterRows, c.q)
+    : afterRows;
+  const finalTop = topOf(finalRows[0]);
+  const finalTops = finalRows.slice(0, 3).map(topOf).filter((x): x is Top => !!x);
+  const finalOk = c.judgeTops ? c.judgeTops(finalTops) : c.judgeTop(finalTop);
+  // Top-1 change visible to the user (only counts when instant display happened and #1 changed on server merge)
+  const visibleTop1Changed =
+    confidentInstant && norm(clientTop?.name ?? "") !== norm(finalTop?.name ?? "");
   const beforeTop = topOf(beforeRows[0]);
   const afterTop = topOf(afterRows[0]);
   const afterTops = afterRows.slice(0, 3).map(topOf).filter((x): x is Top => !!x);
   const afterOk = c.judgeTops ? c.judgeTops(afterTops) : c.judgeTop(afterTop);
+  const top1Changed = norm(clientTop?.name ?? "") !== norm(afterTop?.name ?? "");
+  const clientTop5 = clientHits.slice(0, 5).map((h) => norm("name" in h ? h.name : h.roadAddr));
+  const afterTop5 = afterRows.slice(0, 5).map((r) => norm(r.place_name));
+  const orderChanged = JSON.stringify(clientTop5) !== JSON.stringify(afterTop5);
   const anchor = kf.data?.diag?.anchor ?? null;
   return {
     q: c.q,
@@ -138,6 +191,14 @@ const measureOne = async (c: Case): Promise<Row> => {
     beforeOk: c.judgeTop(beforeTop),
     beforeTop: beforeTop?.name ?? null,
     beforeMs: Math.round(beforeMs),
+    clientOk,
+    clientTop: clientTop?.name ?? null,
+    confidentInstant,
+    finalOk,
+    finalTop: finalTop?.name ?? null,
+    visibleTop1Changed,
+    top1Changed,
+    orderChanged,
     afterOk,
     afterTop: afterTop?.name ?? null,
     afterTop3: afterTops.map((t) => t.name),
@@ -156,7 +217,14 @@ const avg = (k: string, list: Row[]) =>
 const summarize = (list: Row[]) => ({
   n: list.length,
   beforeCorrect: list.filter((r) => r.beforeOk).length,
+  clientKakaoCorrect: list.filter((r) => r.clientOk).length,
   afterCorrect: list.filter((r) => r.afterOk).length,
+  finalDisplayedCorrect: list.filter((r) => r.finalOk).length,
+  confidentInstantCount: list.filter((r) => r.confidentInstant).length,
+  serverWaitCount: list.filter((r) => !r.confidentInstant).length,
+  visibleTop1Changed: list.filter((r) => r.visibleTop1Changed).length,
+  top1Changed: list.filter((r) => r.top1Changed).length,
+  orderChanged: list.filter((r) => r.orderChanged).length,
   beforeAvgMs: avg("beforeMs", list),
   afterAvgMs: avg("afterMs", list),
   afterP50: (() => {
