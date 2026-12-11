@@ -1,7 +1,7 @@
 import type { AdminMapGlOverride } from "./rollout";
 import { isMapGlAutoOffActive } from "./mapGlAutoOff";
 import { isMapGlRemoteAllowed } from "./mapGlKillSwitch";
-import { shouldUseMapLibreOnce } from "./webGlSupport";
+import { isWebGlSupportedOnce, shouldUseMapLibreOnce } from "./webGlSupport";
 
 export const COMPACT_MAPLIBRE_STORAGE_KEY = "pindmap_admin_compact_maplibre";
 
@@ -54,10 +54,23 @@ export function writeCompactMapLibreFlag(enabled: boolean): void {
   writeCompactMapLibreOverride(enabled ? "force_maplibre" : "force_kakao");
 }
 
+/** Playwright-only: set `window.__PINDMAP_E2E_FORCE_COMPACT_MAPLIBRE__ = true` before load. */
+export function isE2eForceCompactMapLibre(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    return (
+      (window as unknown as { __PINDMAP_E2E_FORCE_COMPACT_MAPLIBRE__?: boolean })
+        .__PINDMAP_E2E_FORCE_COMPACT_MAPLIBRE__ === true
+    );
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Compact MapLibre gate.
  * Remote kill / unread / auto-off → Kakao (incl. admin force).
- * Then: session fallback > admin override > rollout.
+ * Then: e2e force > session fallback > admin override > rollout.
  * Called during render — WebGL is probed once per session (webGlSupport.ts).
  */
 export function shouldUseCompactMapLibre(
@@ -66,6 +79,7 @@ export function shouldUseCompactMapLibre(
 ): boolean {
   if (isMapGlAutoOffActive()) return false;
   if (!isMapGlRemoteAllowed()) return false;
+  if (isE2eForceCompactMapLibre()) return isWebGlSupportedOnce();
   return shouldUseMapLibreOnce({
     isAdmin,
     userId,

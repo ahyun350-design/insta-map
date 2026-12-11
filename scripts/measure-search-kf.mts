@@ -17,7 +17,11 @@ import {
   type MapSearchKfApiResponse,
   type OurHit,
 } from "../lib/adminMapSearch";
-import { applyClientTopPinRule } from "../lib/kakaoClientPlaces";
+import {
+  applyClientTopPinRule,
+  isConfidentClientTopHit,
+  mergeServerRowsSmoothly,
+} from "../lib/kakaoClientPlaces";
 import { BRANCH_POINT_QUERIES, CENTER, QUERIES, judge } from "./d2-search-cases.mjs";
 
 const ROOT = process.cwd();
@@ -147,11 +151,31 @@ const measureOne = async (c: Case): Promise<Row> => {
   }));
   const clientHits = applyClientTopPinRule(c.q, kHits);
   const clientTopHit = clientHits[0];
+  const confidentInstant = isConfidentClientTopHit(c.q, clientTopHit);
   const clientTop: Top | null =
     clientTopHit && "name" in clientTopHit
       ? { name: clientTopHit.name, addr: clientTopHit.address, lat: clientTopHit.lat, lng: clientTopHit.lng }
       : null;
   const clientOk = c.judgeTop(clientTop);
+  // (c) Final displayed rows that the user actually sees after server merge
+  const displayedFirst = confidentInstant
+    ? clientHits.map((h) => ({
+        place_name: "name" in h ? h.name : h.roadAddr,
+        road_address_name: "address" in h ? h.address ?? "" : "",
+        address_name: "address" in h ? h.address ?? "" : "",
+        y: "lat" in h ? String(h.lat) : "",
+        x: "lng" in h ? String(h.lng) : "",
+      }))
+    : [];
+  const finalRows = confidentInstant
+    ? mergeServerRowsSmoothly(displayedFirst as typeof afterRows, afterRows, c.q)
+    : afterRows;
+  const finalTop = topOf(finalRows[0]);
+  const finalTops = finalRows.slice(0, 3).map(topOf).filter((x): x is Top => !!x);
+  const finalOk = c.judgeTops ? c.judgeTops(finalTops) : c.judgeTop(finalTop);
+  // Top-1 change visible to the user (only counts when instant display happened and #1 changed on server merge)
+  const visibleTop1Changed =
+    confidentInstant && norm(clientTop?.name ?? "") !== norm(finalTop?.name ?? "");
   const beforeTop = topOf(beforeRows[0]);
   const afterTop = topOf(afterRows[0]);
   const afterTops = afterRows.slice(0, 3).map(topOf).filter((x): x is Top => !!x);
@@ -169,6 +193,10 @@ const measureOne = async (c: Case): Promise<Row> => {
     beforeMs: Math.round(beforeMs),
     clientOk,
     clientTop: clientTop?.name ?? null,
+    confidentInstant,
+    finalOk,
+    finalTop: finalTop?.name ?? null,
+    visibleTop1Changed,
     top1Changed,
     orderChanged,
     afterOk,
@@ -191,6 +219,10 @@ const summarize = (list: Row[]) => ({
   beforeCorrect: list.filter((r) => r.beforeOk).length,
   clientKakaoCorrect: list.filter((r) => r.clientOk).length,
   afterCorrect: list.filter((r) => r.afterOk).length,
+  finalDisplayedCorrect: list.filter((r) => r.finalOk).length,
+  confidentInstantCount: list.filter((r) => r.confidentInstant).length,
+  serverWaitCount: list.filter((r) => !r.confidentInstant).length,
+  visibleTop1Changed: list.filter((r) => r.visibleTop1Changed).length,
   top1Changed: list.filter((r) => r.top1Changed).length,
   orderChanged: list.filter((r) => r.orderChanged).length,
   beforeAvgMs: avg("beforeMs", list),

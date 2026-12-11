@@ -342,6 +342,7 @@ import {
   shouldAutoOpenExactDestination,
 } from "@/lib/adminMapSearchView";
 import {
+  isConfidentClientTopHit,
   isKakaoClientPlacesAvailable,
   mergeServerRowsSmoothly,
   searchKakaoClientPlaces,
@@ -2043,6 +2044,7 @@ function HomePageContent() {
   const [expandedMapPrewarmRequested, setExpandedMapPrewarmRequested] = useState(false);
   const [expandedMapRevealReady, setExpandedMapRevealReady] = useState(false);
   const [expandedMapClipFrom, setExpandedMapClipFrom] = useState<string | null>(null);
+  const lastCompactCameraRef = useRef<{ lat: number; lng: number; zoom: number; bearing: number } | null>(null);
   const expandedMapLibreFallbackToastedRef = useRef(false);
   const expandedMapLibreMountGenRef = useRef(0);
   const expandedMapGlRecoveringRef = useRef(false);
@@ -9592,6 +9594,22 @@ function HomePageContent() {
     const map = mapRef.current;
     if (isCompactMapLibre(map)) {
       try {
+        const c = map.adapter.getCenter();
+        const extra = map.adapter as { getZoom?: () => number; getBearing?: () => number };
+        const z = typeof extra.getZoom === "function" ? extra.getZoom() : Math.max(3, Math.min(20, 20 - map.adapter.getLevel()));
+        const b = typeof extra.getBearing === "function" ? extra.getBearing() : 0;
+        if (c && Number.isFinite(c.lat) && Number.isFinite(c.lng)) {
+          lastCompactCameraRef.current = {
+            lat: c.lat,
+            lng: c.lng,
+            zoom: Number.isFinite(z) ? z : 10,
+            bearing: Number.isFinite(b) ? b : 0,
+          };
+        }
+      } catch {
+        /* noop */
+      }
+      try {
         map.adapter.destroy();
       } catch {
         /* noop */
@@ -12113,9 +12131,11 @@ function HomePageContent() {
     void ensurePoiPhoneOnSelectedPlace(place);
   };
 
+  const compactMapLibreCreatingRef = useRef(false);
   const initCompactMapLibreMap = (places: Place[], _posts: FeedPost[]) => {
     const container = mapContainerRef.current;
-    if (!container || mapRef.current) return;
+    if (!container || mapRef.current || compactMapLibreCreatingRef.current) return;
+    compactMapLibreCreatingRef.current = true;
     if (!geocoderRef.current && window.kakao?.maps?.services?.Geocoder) {
       geocoderRef.current = new window.kakao.maps.services.Geocoder();
     }
@@ -12263,14 +12283,29 @@ function HomePageContent() {
       },
     })
       .then((adapter) => {
+        compactMapLibreCreatingRef.current = false;
         if (mapRef.current || mapExpandedLiveRef.current) {
           adapter.destroy();
           return;
         }
         mapRef.current = createCompactMapLibreShim(adapter);
         mapInstanceIdRef.current += 1;
+        try {
+          (window as unknown as {
+            __PINDMAP_COMPACT_GL__?: {
+              getCenter: () => { lat: number; lng: number } | null;
+              getZoom: () => number;
+            };
+          }).__PINDMAP_COMPACT_GL__ = {
+            getCenter: () => adapter.getCenter(),
+            getZoom: () => adapter.getZoom(),
+          };
+        } catch {
+          /* noop */
+        }
       })
       .catch((err) => {
+        compactMapLibreCreatingRef.current = false;
         console.warn("[PindMap:maplibre] compact init failed", err);
         setSessionForceKakaoCompact(true);
         if (!compactMapLibreFallbackToastedRef.current) {
@@ -13652,7 +13687,29 @@ function HomePageContent() {
       const pre = adminPresearchRef.current;
       adminPresearchRef.current = null;
       const skipClientPreview = opts?.skipTypoCorrection === true || shouldSkipClientKakaoFirst(trimmed);
-      if (!skipClientPreview && pre && pre.query === trimmed && pre.hits.length > 0) {
+      const moveCameraForQuickRows = (quickRows: AdminSearchRow[]) => {
+        const glQuick = getExpandedMapLibreAdapter(expandedMapRef.current);
+        if (!glQuick) return;
+        const pts = quickRows
+          .map((p) => ({ lat: parseFloat(String(p.y ?? "")), lng: parseFloat(String(p.x ?? "")) }))
+          .filter((pt) => Number.isFinite(pt.lat) && Number.isFinite(pt.lng));
+        if (!pts.length) return;
+        const planQuick = planSearchCamera(pts, resultDistanceOrigin(myLocationLatLngRef.current, center));
+        const sheetInsetQuick = 260;
+        if (planQuick.kind === "fit" && planQuick.points.length > 1) {
+          glQuick.fitSearchResults(planQuick.points, sheetInsetQuick);
+        } else {
+          const target = planQuick.kind === "goto" ? planQuick.point : pts[0]!;
+          glQuick.goToSearchResult(target.lat, target.lng, 3, { paddingBottom: sheetInsetQuick + 20 });
+        }
+      };
+      if (
+        !skipClientPreview &&
+        pre &&
+        pre.query === trimmed &&
+        pre.hits.length > 0 &&
+        isConfidentClientTopHit(trimmed, pre.hits[0])
+      ) {
         usedPresearch = true;
         const preRows = pre.hits.map(adminSearchHitToRow);
         displayedFirstRows = preRows;
@@ -13663,6 +13720,7 @@ function HomePageContent() {
         setMapSearchResults(preRows as MapSearchPlaceResult[]);
         mapSearchRestoreRowsRef.current = preRows as MapSearchPlaceResult[];
         setMapSearchLoading(false);
+        moveCameraForQuickRows(prePinned);
         firstRenderMs = Math.round(performance.now() - t0);
       } else if (!skipClientPreview && isKakaoClientPlacesAvailable()) {
         void searchKakaoClientPlaces(trimmed, {
@@ -13672,6 +13730,7 @@ function HomePageContent() {
         }).then((direct) => {
           if (serverArrived || reqId !== adminSearchRequestRef.current) return;
           if (!direct || direct.hits.length === 0) return;
+          if (!isConfidentClientTopHit(trimmed, direct.hits[0])) return;
           usedClientKakao = true;
           const directRows = direct.hits.map(adminSearchHitToRow);
           displayedFirstRows = directRows;
@@ -13682,6 +13741,7 @@ function HomePageContent() {
           setMapSearchResults(directRows as MapSearchPlaceResult[]);
           mapSearchRestoreRowsRef.current = directRows as MapSearchPlaceResult[];
           setMapSearchLoading(false);
+          moveCameraForQuickRows(directPinned);
           firstRenderMs = Math.round(performance.now() - t0);
         });
       }
@@ -13698,7 +13758,7 @@ function HomePageContent() {
       const hits = data?.hits ?? [];
       let rows = hits.map(adminSearchHitToRow);
       if (displayedFirstRows.length > 0 && rows.length > 0) {
-        rows = mergeServerRowsSmoothly(displayedFirstRows, rows);
+        rows = mergeServerRowsSmoothly(displayedFirstRows, rows, trimmed);
       }
       const tip = data?.diag.typoCorrection ?? null;
       setMapSearchTypoCorrection(
@@ -14376,6 +14436,29 @@ function HomePageContent() {
     if (!mapRef.current) {
       return;
     }
+    // Snapshot compact map camera before teardown so expanded map copies exact center/zoom/bearing.
+    try {
+      const c = mapRef.current.getCenter?.();
+      const lat = typeof c?.getLat === "function" ? c.getLat() : null;
+      const lng = typeof c?.getLng === "function" ? c.getLng() : null;
+      const compactGl = (mapRef.current as { adapter?: { getZoom?: () => number; getBearing?: () => number } } | null)?.adapter;
+      const lvl = mapRef.current.getLevel?.();
+      const zoom =
+        typeof compactGl?.getZoom === "function" && Number.isFinite(compactGl.getZoom())
+          ? compactGl.getZoom()
+          : typeof lvl === "number" && Number.isFinite(lvl)
+            ? Math.max(3, Math.min(20, 20 - lvl))
+            : 10;
+      const bearing =
+        typeof compactGl?.getBearing === "function" && Number.isFinite(compactGl.getBearing())
+          ? compactGl.getBearing()
+          : 0;
+      if (typeof lat === "number" && Number.isFinite(lat) && typeof lng === "number" && Number.isFinite(lng)) {
+        lastCompactCameraRef.current = { lat, lng, zoom, bearing };
+      }
+    } catch {
+      /* noop */
+    }
     detachCompactMapResizeObserver();
     clearCompactMapRelayoutTimers();
     if (isCompactMapLibre(mapRef.current)) {
@@ -14441,7 +14524,11 @@ function HomePageContent() {
 
   // SDK 준비 + 지도 탭일 때: 컨테이너 높이 0 등으로 initMap 스킵되던 문제를 재시도로 해소
   useEffect(() => {
-    if (kakaoStatus !== "ready" || activeTab !== "map") return;
+    const useCompactMlNow = shouldUseCompactMapLibre(
+      userIdRef.current === ADMIN_USER_ID || user?.id === ADMIN_USER_ID,
+      userIdRef.current || user?.id,
+    );
+    if ((!useCompactMlNow && kakaoStatus !== "ready") || activeTab !== "map") return;
     // Never recreate compact MapLibre under fullscreen (dual WebGL).
     if (mapExpanded) return;
     // Admin MapLibre: wait for snapshot Preferences read so timing extras are correct.
@@ -15051,21 +15138,29 @@ function HomePageContent() {
         const gl = getExpandedMapLibreAdapter(expandedMapRef.current);
         // Copy small map center / zoom / bearing via jumpTo before revealing.
         try {
+          const snap = lastCompactCameraRef.current;
           const compactGl = (mapRef.current as { adapter?: { getZoom?: () => number; getBearing?: () => number } } | null)?.adapter;
           const centerFromMain = mapRef.current?.getCenter?.();
-          const lat = typeof centerFromMain?.getLat === "function" ? centerFromMain.getLat() : 37.5665;
-          const lng = typeof centerFromMain?.getLng === "function" ? centerFromMain.getLng() : 126.978;
+          const lat =
+            typeof centerFromMain?.getLat === "function"
+              ? centerFromMain.getLat()
+              : (snap?.lat ?? 37.5665);
+          const lng =
+            typeof centerFromMain?.getLng === "function"
+              ? centerFromMain.getLng()
+              : (snap?.lng ?? 126.978);
           const levelFromMain = mapRef.current?.getLevel?.();
           const zoom =
             typeof compactGl?.getZoom === "function" && Number.isFinite(compactGl.getZoom())
               ? compactGl.getZoom()
-              : typeof levelFromMain === "number" && Number.isFinite(levelFromMain)
-                ? Math.max(3, Math.min(20, 20 - levelFromMain))
-                : gl?.getZoom() ?? 14;
+              : snap?.zoom ??
+                (typeof levelFromMain === "number" && Number.isFinite(levelFromMain)
+                  ? Math.max(3, Math.min(20, 20 - levelFromMain))
+                  : gl?.getZoom() ?? 14);
           const bearing =
             typeof compactGl?.getBearing === "function" && Number.isFinite(compactGl.getBearing())
               ? compactGl.getBearing()
-              : 0;
+              : (snap?.bearing ?? 0);
           gl?.jumpToCamera({ lat, lng, zoom, bearing });
         } catch {
           /* noop */
@@ -15112,20 +15207,23 @@ function HomePageContent() {
         if (expandedMapRef.current) return;
         if (deferredExpandedForceKakaoRef.current) return;
         const mapContainerEl = mapExpandedRef.current;
+        const snap = lastCompactCameraRef.current;
         const centerFromMain = mapRef.current?.getCenter?.();
         const levelFromMain = mapRef.current?.getLevel?.();
         const centerLat =
           typeof centerFromMain?.getLat === "function"
             ? centerFromMain.getLat()
-            : 37.5665;
+            : (snap?.lat ?? 37.5665);
         const centerLng =
           typeof centerFromMain?.getLng === "function"
             ? centerFromMain.getLng()
-            : 126.978;
+            : (snap?.lng ?? 126.978);
         const level =
           typeof levelFromMain === "number" && Number.isFinite(levelFromMain)
             ? levelFromMain
-            : 9;
+            : snap
+              ? Math.max(1, Math.min(14, Math.round(20 - snap.zoom)))
+              : 9;
 
         void ExpandedMapLibreAdapter.create({
           container: mapContainerEl,
@@ -15836,6 +15934,8 @@ function HomePageContent() {
       uid,
     );
     if (!useExpandedMl) return;
+    // Let the visible compact MapLibre finish painting first before prewarming hidden expanded map.
+    if (shouldUseCompactMapLibre(uid === ADMIN_USER_ID, uid) && !compactMapReady) return;
     let cancelled = false;
     const trigger = () => {
       if (!cancelled) setExpandedMapPrewarmRequested(true);
@@ -15856,7 +15956,7 @@ function HomePageContent() {
       cancelled = true;
       window.clearTimeout(tid);
     };
-  }, [activeTab, user?.id, mapExpanded, expandedMapPrewarmRequested, expandedMapLibreKeepAlive]);
+  }, [activeTab, user?.id, mapExpanded, expandedMapPrewarmRequested, expandedMapLibreKeepAlive, compactMapReady]);
 
   useEffect(() => {
     if (!mapExpanded || !expandedMapRef.current || !geocoderRef.current) return;

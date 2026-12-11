@@ -91,17 +91,64 @@ export function applyClientTopPinRule(query: string, hits: OurHit[]): OurHit[] {
 }
 
 /**
+ * Confidence gate for instant client-side Kakao display:
+ * Only show client Kakao #1 immediately when:
+ *  1) normalized name === normalized query (exact match), OR
+ *  2) station match (name === query+"역" or starts with query+"역"), OR
+ *  3) multi-token query (e.g. chain + branch/area) where every token (>= 2 chars)
+ *     appears in the normalized place name.
+ * Otherwise keep skeleton visible until server results arrive (0 wrong-first flashes).
+ */
+export function isConfidentClientTopHit(
+  query: string,
+  topHit: OurHit | undefined,
+): boolean {
+  if (!topHit || shouldSkipClientKakaoFirst(query)) return false;
+  const qRaw = query.trim();
+  const qNorm = normKey(qRaw);
+  const nameNorm = normKey(hitName(topHit));
+  if (qNorm.length < 2 || !nameNorm) return false;
+
+  // 1) Exact match
+  if (nameNorm === qNorm) return true;
+
+  // 2) Station match
+  if (!qNorm.endsWith("역") && (nameNorm === `${qNorm}역` || nameNorm.startsWith(`${qNorm}역`))) {
+    return true;
+  }
+  if (qNorm.endsWith("역") && nameNorm.startsWith(qNorm)) {
+    return true;
+  }
+
+  // 3) Chain + branch/region multi-token: all tokens present in name
+  const tokens = qRaw
+    .split(/\s+/)
+    .map((t) => normKey(t))
+    .filter((t) => t.length >= 2);
+  if (tokens.length >= 2 && tokens.every((t) => nameNorm.includes(t))) {
+    return true;
+  }
+
+  return false;
+}
+
+/**
  * Smoothly merge server-enriched rows onto already-displayed client Kakao rows:
- * if the currently displayed #1 also appears in serverRows, keep it pinned at #1
- * (with server's PinMap badge / metadata) so the tap target doesn't jump.
+ * Only keep displayed #1 pinned when it is already confident & present in server
+ * rows AND server's #1 is NOT a strictly better exact match (preserves 31/33 & 5/5).
  */
 export function mergeServerRowsSmoothly<T extends { place_name?: string; id?: string }>(
   displayedRows: T[],
   serverRows: T[],
+  query?: string,
 ): T[] {
   if (!displayedRows.length || !serverRows.length) return serverRows;
   const curTopKey = normKey(String(displayedRows[0]?.place_name || ""));
-  if (!curTopKey) return serverRows;
+  const srvTopKey = normKey(String(serverRows[0]?.place_name || ""));
+  if (!curTopKey || curTopKey === srvTopKey) return serverRows;
+  // If server's #1 is an exact match for query, always adopt server's #1.
+  const qNorm = query ? normKey(query.trim()) : "";
+  if (qNorm && srvTopKey === qNorm) return serverRows;
   const matchIdx = serverRows.findIndex(
     (r) => normKey(String(r.place_name || "")) === curTopKey,
   );
