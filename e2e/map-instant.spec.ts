@@ -1,38 +1,128 @@
 import fs from "node:fs";
 import path from "node:path";
+import sharp from "sharp";
 import { test, expect } from "@playwright/test";
 import { ensureLoggedIn } from "./helpers/login";
 import { gotoTab, suppressCoachmarks, dismissCoachmarks } from "./helpers/nav";
 import { EXPANDED_MAPLIBRE_STORAGE_KEY } from "../lib/mapSurface/expandedMapLibreFlag";
+import { computeMapPreviewE2eToken } from "./helpers/mapPreviewE2e";
 
 const ARTIFACT_DIR = path.join(process.cwd(), "e2e", "artifacts", "map-instant");
+const GANGNAM = { lat: 37.4979, lng: 127.0276 };
+
+/**
+ * Verify a screenshot's map region is NOT a solid/blank color
+ * (requires >= 15 distinct quantized RGB buckets & std-dev > 6 across the map area).
+ */
+async function assertMapRegionNotSolid(pngBuf: Buffer, label: string): Promise<{ distinctColors: number; stdDev: number }> {
+  const meta = await sharp(pngBuf).metadata();
+  const w = meta.width ?? 390;
+  const h = meta.height ?? 844;
+  const left = Math.round(w * 0.08);
+  const top = Math.round(h * 0.22);
+  const width = Math.round(w * 0.84);
+  const height = Math.round(h * 0.5);
+  const { data } = await sharp(pngBuf)
+    .extract({ left, top, width, height })
+    .resize(120, 120)
+    .removeAlpha()
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+
+  const buckets = new Set<number>();
+  let sum = 0;
+  let sumSq = 0;
+  const n = data.length / 3;
+  for (let i = 0; i < data.length; i += 3) {
+    const r = data[i]!;
+    const g = data[i + 1]!;
+    const b = data[i + 2]!;
+    const key = ((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4);
+    buckets.add(key);
+    const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+    sum += luma;
+    sumSq += luma * luma;
+  }
+  const mean = sum / n;
+  const variance = Math.max(0, sumSq / n - mean * mean);
+  const stdDev = Math.sqrt(variance);
+  expect(
+    buckets.size,
+    `${label}: map region looks blank/solid (distinctColors=${buckets.size}, stdDev=${stdDev.toFixed(1)})`,
+  ).toBeGreaterThanOrEqual(15);
+  expect(
+    stdDev,
+    `${label}: map region contrast too flat (stdDev=${stdDev.toFixed(1)})`,
+  ).toBeGreaterThan(6);
+  return { distinctColors: buckets.size, stdDev: Number(stdDev.toFixed(1)) };
+}
 
 test.describe("map-instant: zero-jank open + instant search + NCP tiles", () => {
   test.beforeAll(() => {
     fs.mkdirSync(ARTIFACT_DIR, { recursive: true });
   });
 
-  test("A: small->big open has 0 canvas resize & 0 camera move frames; B: autocomplete + instant Enter", async ({
-    page,
+  test("A: small->big open (0 resize, 0 camera move, real MapLibre tiles); B: autocomplete + instant Enter", async ({
+    browser,
   }) => {
+    const context = await browser.newContext({
+      viewport: { width: 390, height: 844 },
+      deviceScaleFactor: 2,
+      isMobile: true,
+      hasTouch: true,
+      locale: "ko-KR",
+      geolocation: { latitude: GANGNAM.lat, longitude: GANGNAM.lng },
+      permissions: ["geolocation"],
+    });
+    await suppressCoachmarks(context);
+    const page = await context.newPage();
+
     const ncpRequests: string[] = [];
+    const supabaseTileRequests: string[] = [];
     page.on("request", (req) => {
-      if (req.url().includes("kr.object.ncloudstorage.com/pindmap-tiles-kr/")) {
-        ncpRequests.push(req.url());
+      const u = req.url();
+      if (u.includes("kr.object.ncloudstorage.com/pindmap-tiles-kr/")) {
+        ncpRequests.push(u);
+      } else if (u.includes("/storage/v1/object/public/map-tiles/")) {
+        supabaseTileRequests.push(u);
       }
     });
 
-    await suppressCoachmarks(page);
+    const token = computeMapPreviewE2eToken();
+    for (const p of [
+      "**/api/admin/map-place",
+      "**/api/admin/map-search",
+      "**/api/admin/map-search-kf",
+      "**/api/admin/map-geocode",
+      "**/api/admin/map-kakao-search",
+    ]) {
+      await page.route(p, (route) =>
+        route.continue({ headers: { ...route.request().headers(), "x-pindmap-e2e": token } }),
+      );
+    }
+
+    await page.addInitScript(
+      ({ k }) => {
+        const w = window as unknown as Record<string, unknown>;
+        w.__PINDMAP_E2E_FORCE_MAPLIBRE__ = true;
+        w.__PINDMAP_E2E_MAP_GL_REMOTE__ = true;
+        window.localStorage.setItem(k, "1");
+      },
+      { k: EXPANDED_MAPLIBRE_STORAGE_KEY },
+    );
+
     await ensureLoggedIn(page);
-    await page.evaluate((k) => {
-      window.localStorage.setItem(k, "1");
-    }, EXPANDED_MAPLIBRE_STORAGE_KEY);
-    await page.reload({ waitUntil: "domcontentloaded" });
     await dismissCoachmarks(page);
     await gotoTab(page, "map");
-    await page.waitForTimeout(1800); // allow idle prewarm to mount hidden full-size expanded map
+    await expect(page.locator(".kakaoMap.mapCompactMap")).toBeVisible({ timeout: 45_000 });
 
-    // Start 16ms rAF sampler in-page before tapping expand button
+    // Wait for idle prewarm to mount & render the hidden full-size expanded MapLibre map
+    await page.waitForTimeout(3500);
+
+    // Frame 0: small map before tap
+    const f0 = await page.screenshot({ path: path.join(ARTIFACT_DIR, "open-frame-0-small-map.png") });
+
+    // Start 16ms rAF sampler right before tapping small map
     await page.evaluate(() => {
       const samples: Array<{
         t: number;
@@ -52,7 +142,7 @@ test.describe("map-instant: zero-jank open + instant search + NCP tiles", () => 
       const tick = () => {
         if (!active) return;
         const dialog = document.querySelector<HTMLElement>('[aria-label="전체 지도"]');
-        const canvas = dialog?.querySelector<HTMLCanvasElement>("canvas");
+        const canvas = dialog?.querySelector<HTMLCanvasElement>(".maplibregl-canvas");
         const dbg = (window as unknown as {
           __PINDMAP_EXPANDED_GL__?: {
             getCenter?: () => { lat: number; lng: number } | null;
@@ -61,36 +151,50 @@ test.describe("map-instant: zero-jank open + instant search + NCP tiles", () => 
         }).__PINDMAP_EXPANDED_GL__;
         const c = dbg?.getCenter?.() ?? null;
         const z = dbg?.getZoom?.() ?? null;
-        const visible = !!dialog && getComputedStyle(dialog).visibility === "visible";
+        const visible = !!dialog && getComputedStyle(dialog).visibility === "visible" && getComputedStyle(dialog).display !== "none";
         samples.push({
           t: Math.round(performance.now() - t0),
           visible,
           canvasW: canvas ? Math.round(canvas.getBoundingClientRect().width) : 0,
           canvasH: canvas ? Math.round(canvas.getBoundingClientRect().height) : 0,
-          centerLat: c ? Number(c.lat.toFixed(5)) : null,
-          centerLng: c ? Number(c.lng.toFixed(5)) : null,
+          centerLat: c ? Number(c.lat.toFixed(4)) : null,
+          centerLng: c ? Number(c.lng.toFixed(4)) : null,
           zoom: typeof z === "number" ? Number(z.toFixed(2)) : null,
         });
-        if (performance.now() - t0 < 800) {
+        if (performance.now() - t0 < 1200) {
           requestAnimationFrame(tick);
         }
       };
       requestAnimationFrame(tick);
     });
 
-    // Tap small map to expand
-    const expandBtn = page.locator(".mapCompactTapLayer").first();
-    await expect(expandBtn).toBeVisible({ timeout: 15_000 });
+    // Tap small map to open expanded MapLibre
     const tapAt = Date.now();
-    await expandBtn.click({ force: true });
+    await page.locator(".mapCompactTapLayer").click({ force: true });
 
-    // Capture a few transition frames
-    await page.screenshot({ path: path.join(ARTIFACT_DIR, "open-frame-1.png") });
+    // Capture 6 sequential transition frames (small -> expanding -> completed)
+    await page.screenshot({ path: path.join(ARTIFACT_DIR, "open-frame-1-t0.png") });
+    await page.waitForTimeout(40);
+    await page.screenshot({ path: path.join(ARTIFACT_DIR, "open-frame-2-40ms.png") });
+    await page.waitForTimeout(50);
+    await page.screenshot({ path: path.join(ARTIFACT_DIR, "open-frame-3-90ms.png") });
+    await page.waitForTimeout(60);
+    await page.screenshot({ path: path.join(ARTIFACT_DIR, "open-frame-4-150ms.png") });
     await page.waitForTimeout(80);
-    await page.screenshot({ path: path.join(ARTIFACT_DIR, "open-frame-2.png") });
-    await page.waitForTimeout(160);
-    await page.screenshot({ path: path.join(ARTIFACT_DIR, "open-frame-3.png") });
-    await page.waitForTimeout(250);
+    await page.screenshot({ path: path.join(ARTIFACT_DIR, "open-frame-5-230ms.png") });
+    await page.waitForTimeout(150);
+
+    // Mandatory precondition assertions: admin MapLibre UI visible + no loading overlay + non-solid canvas
+    const dialog = page.locator('[aria-label="전체 지도"]');
+    await expect(dialog.locator(".is-maplibre-expanded")).toBeVisible({ timeout: 30_000 });
+    const searchInput = dialog.getByTestId("expanded-maplibre-search-input");
+    await expect(searchInput).toBeVisible({ timeout: 10_000 });
+    await expect(dialog.getByText("지도 불러오는 중")).toHaveCount(0);
+
+    // Wait briefly for tiles if cold, then capture final ready frame & verify non-solid pixels
+    await page.waitForTimeout(400);
+    const readyPng = await page.screenshot({ path: path.join(ARTIFACT_DIR, "open-frame-6-ready.png") });
+    const readyColorStats = await assertMapRegionNotSolid(readyPng, "open-frame-6-ready");
 
     const metrics = await page.evaluate(() => {
       (window as unknown as { __STOP_MAP_INSTANT_SAMPLER__?: () => void }).__STOP_MAP_INSTANT_SAMPLER__?.();
@@ -125,32 +229,53 @@ test.describe("map-instant: zero-jank open + instant search + NCP tiles", () => 
         totalSamples: samples.length,
         visibleSamples: vis.length,
         firstVisibleMs: vis[0]?.t ?? null,
+        canvasW: vis[0]?.canvasW ?? 0,
+        canvasH: vis[0]?.canvasH ?? 0,
         resizeFrames,
         cameraMoveFrames,
       };
     });
-    console.log("[map-instant:open]", JSON.stringify({ ...metrics, wallMs: Date.now() - tapAt, ncpRequests: ncpRequests.length }));
+
+    console.log(
+      "[map-instant:open]",
+      JSON.stringify({
+        ...metrics,
+        readyColorStats,
+        wallMs: Date.now() - tapAt,
+        ncpRequests: ncpRequests.length,
+        supabaseTileRequests: supabaseTileRequests.length,
+        smallMapBytes: f0.byteLength,
+      }),
+    );
+
+    // Must have actually captured visible MapLibre frames
+    expect(metrics.visibleSamples).toBeGreaterThan(0);
     expect(metrics.resizeFrames).toBe(0);
     expect(metrics.cameraMoveFrames).toBe(0);
 
-    // B: Typing autocomplete (250ms debounce) + instant Enter
-    const searchInput = page.getByTestId("expanded-maplibre-search-input");
-    if (await searchInput.isVisible().catch(() => false)) {
-      await searchInput.click();
-      await searchInput.fill("성수 카페");
-      await page.waitForTimeout(600);
-      await page.screenshot({ path: path.join(ARTIFACT_DIR, "typing-autocomplete.png") });
+    // B: Typing autocomplete (250ms debounce) + Enter result list
+    await searchInput.click();
+    await searchInput.fill("홍대베이커리");
+    const suggest = dialog.getByTestId("admin-map-suggest");
+    await expect(suggest).toBeVisible({ timeout: 10_000 });
+    const acPng = await page.screenshot({ path: path.join(ARTIFACT_DIR, "typing-autocomplete.png") });
+    await assertMapRegionNotSolid(acPng, "typing-autocomplete");
 
-      const enterT0 = Date.now();
-      await searchInput.press("Enter");
-      await page.waitForTimeout(120);
-      await page.screenshot({ path: path.join(ARTIFACT_DIR, "enter-result.png") });
+    const enterT0 = Date.now();
+    await searchInput.press("Enter");
+    const sheet = dialog.locator(".mapSearchResultsSheet");
+    await expect(sheet).toBeVisible({ timeout: 10_000 });
+    await expect(sheet.locator("li, button").first()).toBeVisible({ timeout: 10_000 });
+    const enterToSheetMs = Date.now() - enterT0;
+    const enterPng = await page.screenshot({ path: path.join(ARTIFACT_DIR, "enter-result.png") });
+    await assertMapRegionNotSolid(enterPng, "enter-result");
 
-      await page.waitForTimeout(1200);
-      const searchTiming = await page.evaluate(
-        () => (window as unknown as { __PINDMAP_SEARCH_TIMING__?: Record<string, unknown> }).__PINDMAP_SEARCH_TIMING__ ?? null,
-      );
-      console.log("[map-instant:search]", JSON.stringify({ enterWallMs: Date.now() - enterT0, searchTiming }));
-    }
+    await page.waitForTimeout(800);
+    const searchTiming = await page.evaluate(
+      () => (window as unknown as { __PINDMAP_SEARCH_TIMING__?: Record<string, unknown> }).__PINDMAP_SEARCH_TIMING__ ?? null,
+    );
+    console.log("[map-instant:search]", JSON.stringify({ enterToSheetMs, searchTiming }));
+
+    await context.close();
   });
 });
