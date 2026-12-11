@@ -57,6 +57,19 @@ function hitName(h: OurHit): string {
 }
 
 /**
+ * Road addresses ("망원로4길 3", "세종대로 175") and bare administrative units
+ * ("마포구", "연남동") are resolved far more accurately by our server (Juso/DB);
+ * skip raw client Kakao preview for these so #1 never flashes an unrelated shop.
+ */
+export function shouldSkipClientKakaoFirst(query: string): boolean {
+  const q = query.trim();
+  if (!q) return true;
+  if (/(대로|로\d*길|로|길)\s*\d+(-\d+)?$/.test(q)) return true;
+  if (/^[가-힣]{2,6}(구|동|읍|면|시)$/.test(q)) return true;
+  return false;
+}
+
+/**
  * Apply the same #1 exact-destination pin rule client-side before server
  * enrichment arrives so the top result doesn't jump when server merges in.
  */
@@ -64,13 +77,39 @@ export function applyClientTopPinRule(query: string, hits: OurHit[]): OurHit[] {
   if (hits.length <= 1) return hits;
   const qNorm = normKey(query.trim());
   if (qNorm.length < 2) return hits;
-  if (normKey(hitName(hits[0]!)) === qNorm) return hits;
-  const exactIdx = hits.findIndex((h) => normKey(hitName(h)) === qNorm);
+  const firstNorm = normKey(hitName(hits[0]!));
+  if (firstNorm === qNorm || firstNorm === `${qNorm}역`) return hits;
+  let exactIdx = hits.findIndex((h) => normKey(hitName(h)) === qNorm);
+  if (exactIdx < 0) {
+    exactIdx = hits.findIndex((h) => normKey(hitName(h)) === `${qNorm}역`);
+  }
   if (exactIdx <= 0) return hits;
   const next = hits.slice();
   const [picked] = next.splice(exactIdx, 1);
   next.unshift(picked!);
   return next;
+}
+
+/**
+ * Smoothly merge server-enriched rows onto already-displayed client Kakao rows:
+ * if the currently displayed #1 also appears in serverRows, keep it pinned at #1
+ * (with server's PinMap badge / metadata) so the tap target doesn't jump.
+ */
+export function mergeServerRowsSmoothly<T extends { place_name?: string; id?: string }>(
+  displayedRows: T[],
+  serverRows: T[],
+): T[] {
+  if (!displayedRows.length || !serverRows.length) return serverRows;
+  const curTopKey = normKey(String(displayedRows[0]?.place_name || ""));
+  if (!curTopKey) return serverRows;
+  const matchIdx = serverRows.findIndex(
+    (r) => normKey(String(r.place_name || "")) === curTopKey,
+  );
+  if (matchIdx <= 0) return serverRows;
+  const merged = serverRows.slice();
+  const [enrichedTop] = merged.splice(matchIdx, 1);
+  merged.unshift(enrichedTop!);
+  return merged;
 }
 
 function docToOurHit(d: KakaoPlaceDoc): OurHit | null {

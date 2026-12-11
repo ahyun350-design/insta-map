@@ -343,7 +343,9 @@ import {
 } from "@/lib/adminMapSearchView";
 import {
   isKakaoClientPlacesAvailable,
+  mergeServerRowsSmoothly,
   searchKakaoClientPlaces,
+  shouldSkipClientKakaoFirst,
 } from "@/lib/kakaoClientPlaces";
 import {
   filterBuildingPlaces,
@@ -13426,7 +13428,7 @@ function HomePageContent() {
     async (q: string, limit: number, signal?: AbortSignal): Promise<OurHit[] | null> => {
       const trimmed = q.trim();
       const center = expandedMapCenterLatLng() ?? { lat: 37.5665, lng: 126.978 };
-      if (isKakaoClientPlacesAvailable()) {
+      if (isKakaoClientPlacesAvailable() && !shouldSkipClientKakaoFirst(trimmed)) {
         const direct = await searchKakaoClientPlaces(trimmed, {
           lat: center.lat,
           lng: center.lng,
@@ -13646,11 +13648,14 @@ function HomePageContent() {
       let usedPresearch = false;
       let usedClientKakao = false;
       let serverArrived = false;
+      let displayedFirstRows: AdminSearchRow[] = [];
       const pre = adminPresearchRef.current;
       adminPresearchRef.current = null;
-      if (!opts?.skipTypoCorrection && pre && pre.query === trimmed && pre.hits.length > 0) {
+      const skipClientPreview = opts?.skipTypoCorrection === true || shouldSkipClientKakaoFirst(trimmed);
+      if (!skipClientPreview && pre && pre.query === trimmed && pre.hits.length > 0) {
         usedPresearch = true;
         const preRows = pre.hits.map(adminSearchHitToRow);
+        displayedFirstRows = preRows;
         clearSearchResultPins();
         const prePinned = preRows.filter((p) => Number.isFinite(parseFloat(String(p.y ?? ""))));
         addSearchResultPins(prePinned, (place) => openAdminSearchRow(place, "marker-admin-search"));
@@ -13659,7 +13664,7 @@ function HomePageContent() {
         mapSearchRestoreRowsRef.current = preRows as MapSearchPlaceResult[];
         setMapSearchLoading(false);
         firstRenderMs = Math.round(performance.now() - t0);
-      } else if (!opts?.skipTypoCorrection && isKakaoClientPlacesAvailable()) {
+      } else if (!skipClientPreview && isKakaoClientPlacesAvailable()) {
         void searchKakaoClientPlaces(trimmed, {
           lat: center.lat,
           lng: center.lng,
@@ -13669,6 +13674,7 @@ function HomePageContent() {
           if (!direct || direct.hits.length === 0) return;
           usedClientKakao = true;
           const directRows = direct.hits.map(adminSearchHitToRow);
+          displayedFirstRows = directRows;
           clearSearchResultPins();
           const directPinned = directRows.filter((p) => Number.isFinite(parseFloat(String(p.y ?? ""))));
           addSearchResultPins(directPinned, (place) => openAdminSearchRow(place, "marker-admin-search"));
@@ -13691,6 +13697,9 @@ function HomePageContent() {
       const origin = data?.diag.anchor ?? resultDistanceOrigin(myLocationLatLngRef.current, center);
       const hits = data?.hits ?? [];
       let rows = hits.map(adminSearchHitToRow);
+      if (displayedFirstRows.length > 0 && rows.length > 0) {
+        rows = mergeServerRowsSmoothly(displayedFirstRows, rows);
+      }
       const tip = data?.diag.typoCorrection ?? null;
       setMapSearchTypoCorrection(
         tip && tip.original && tip.corrected ? { original: tip.original, corrected: tip.corrected } : null,
