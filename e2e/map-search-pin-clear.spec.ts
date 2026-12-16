@@ -74,6 +74,9 @@ test("search pins: address house cleared by the next search; only the open card'
   await input.fill("망원로4길 3");
   await input.press("Enter");
   await expect(firstRow).toContainText("망원로4길 3", { timeout: 20_000 });
+  // First tap selects (list↔pin); second tap opens the place card.
+  await firstRow.click();
+  await page.waitForTimeout(450);
   await firstRow.click();
   await expect(card).toContainText("망원로4길 3", { timeout: 15_000 });
   await expect.poll(async () => housePins(await pinState(page)), { timeout: 8_000 }).toBe(1);
@@ -88,6 +91,8 @@ test("search pins: address house cleared by the next search; only the open card'
   expect((await pinState(page))?.search ?? 0, "results shown as pins").toBeGreaterThan(0);
 
   // 3) Result tap → house 0, exactly one search pin (the open card's)
+  await firstRow.click();
+  await page.waitForTimeout(450);
   await firstRow.click();
   await expect(card).toContainText("이디야", { timeout: 15_000 });
   await expect.poll(async () => (await pinState(page))?.focus ?? null, { timeout: 8_000 }).not.toBeNull();

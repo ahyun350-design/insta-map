@@ -19,6 +19,7 @@ import {
   SEARCH_RESULT_PIN_HEIGHT,
   SEARCH_RESULT_PIN_SELECTED_SCALE,
   SEARCH_RESULT_PIN_WIDTH,
+  adminSearchPinSvg,
   clampMapPinDpr,
   focusBadgeMarkerSvg,
   focusMarkerSvg,
@@ -27,8 +28,7 @@ import {
   pinImageKey,
   pinMarkerSvg,
   searchResultPinSvg,
-  searchResultPinMockupSvg,
-  type SearchPinMockupVariant,
+  type AdminSearchPinRole,
 } from "@/lib/mapPinImages";
 import {
   buildPindmapStyle,
@@ -112,7 +112,9 @@ import {
 import { installShopZoomCap } from "./shopZoomCap";
 import { installLabelDupHide } from "./labelDupHide";
 import { installHtmlMarkerOverlapHide } from "./htmlMarkerOverlapHide";
-import { LABEL_SORT, searchLabelSortKeyExpr } from "./labelSortKeys";
+import { installSearchPinBasemapHide } from "./searchPinBasemapHide";
+import { resolveSearchPinOverlap, SEARCH_PIN_OVERLAP_PX } from "./searchPinOverlap";
+import { LABEL_SORT } from "./labelSortKeys";
 import {
   composeMapCanvasToJpeg,
   snapshotBackgroundCss,
@@ -160,7 +162,8 @@ const SEARCH_IMAGE_ID = "pindmap-search-pin";
 const RESULT_DIM_LAYER =
   /^(shop_poi_label_|sangga_shop_label_|tour_poi_label_|korea_landmark_tier|label_korea_landmark_overlay|landmark_)/;
 /** General POI fade while search results are on (Naver-like softer backdrop). */
-const RESULT_DIM_OPACITY = 0.22;
+/** Hide (not just fade) shop/tour/landmark icons while search pins are up. */
+const RESULT_DIM_OPACITY = 0;
 /** Discover dots only at MapLibre zoom ≥ 11. */
 const DISCOVER_MIN_ZOOM = 11;
 
@@ -263,6 +266,7 @@ export class MapLibreMapAdapter implements CompactMapSurface, ExpandedMapSurface
   private photoMarkers = new Map<string, maplibregl.Marker>();
   private photoFailedIds = new Set<string>();
   private htmlMarkerOverlapRefresh: (() => void) | null = null;
+  private searchPinBasemapHide: ReturnType<typeof installSearchPinBasemapHide> | null = null;
   private fallbackTimer: number | null = null;
   private firstTileSeen = false;
   private styleReady = false;
@@ -270,7 +274,8 @@ export class MapLibreMapAdapter implements CompactMapSurface, ExpandedMapSurface
   private contextLostHandler: ((ev: Event) => void) | null = null;
   private containerEl: HTMLElement | null = null;
   private hostEl: HTMLDivElement | null = null;
-  private searchPinVariant: SearchPinMockupVariant = "default";
+  /** Selected admin search pin id (list ↔ pin sync); null = none. */
+  private selectedSearchPinId: string | null = null;
   private isSurfaceVisibleFn: (() => boolean) | null = null;
   private onContextLostCb: ((info: { hidden: boolean }) => void) | null = null;
   private contextRestoreTimer: number | null = null;
@@ -693,6 +698,23 @@ export class MapLibreMapAdapter implements CompactMapSurface, ExpandedMapSurface
       this.touchCleanups.push(() => {
         this.htmlMarkerOverlapRefresh = null;
         htmlOverlap.dispose();
+      });
+      const searchBasemapHide = installSearchPinBasemapHide(map);
+      this.searchPinBasemapHide = searchBasemapHide;
+      this.touchCleanups.push(() => {
+        this.searchPinBasemapHide = null;
+        searchBasemapHide.dispose();
+      });
+      const onSearchOverlapMove = () => {
+        if (this.searchPins.length > 0) this.refreshSearchPinOverlap();
+      };
+      map.on("moveend", onSearchOverlapMove);
+      this.touchCleanups.push(() => {
+        try {
+          map.off("moveend", onSearchOverlapMove);
+        } catch {
+          /* noop */
+        }
       });
       // Defer landmarks + shop POI labels until first idle (faster basemap first paint).
       const styleLayers = map.getStyle()?.layers ?? [];
@@ -1353,9 +1375,12 @@ export class MapLibreMapAdapter implements CompactMapSurface, ExpandedMapSurface
         "icon-image": ["coalesce", ["get", "icon"], SEARCH_IMAGE_ID],
         "icon-size": 1,
         "icon-anchor": "bottom",
+        // Overlap shrink/hide is applied in setSearchPins via searchPinOverlap (MapLibre 4.7.1
+        // cannot data-drive icon-allow-overlap). Selected/#1 stay visible via keep+sortKey.
         "icon-allow-overlap": true,
         "icon-ignore-placement": true,
-        "symbol-sort-key": searchLabelSortKeyExpr() as never,
+        "symbol-z-order": "source",
+        "symbol-sort-key": ["to-number", ["coalesce", ["get", "sortKey"], LABEL_SORT.searchBase]] as never,
         "text-field": ["coalesce", ["get", "label"], ""],
         "text-font": ["Noto Sans Bold"],
         "text-size": 12,
@@ -1372,6 +1397,7 @@ export class MapLibreMapAdapter implements CompactMapSurface, ExpandedMapSurface
         "text-halo-color": "#ffffff",
         "text-halo-width": 1.6,
       },
+      filter: ["!=", ["get", "hidden"], 1],
     });
 
     map.addSource(COURSE_SOURCE, {
@@ -2695,25 +2721,15 @@ export class MapLibreMapAdapter implements CompactMapSurface, ExpandedMapSurface
     this.setDiscoverPins([]);
   }
 
-  private resolveSearchPinVariant(): SearchPinMockupVariant {
-    if (this.searchPinVariant !== "default") return this.searchPinVariant;
-    try {
-      const w = typeof window !== "undefined"
-        ? (window as unknown as { __PINDMAP_SEARCH_PIN_VARIANT__?: string })
-        : null;
-      const v = w?.__PINDMAP_SEARCH_PIN_VARIANT__;
-      if (v === "A" || v === "B" || v === "C") return v;
-    } catch {
-      /* noop */
-    }
-    return "default";
+  /** Select a search pin for list↔map sync (Design A selected style + z-order). */
+  setSelectedSearchPin(id: string | null) {
+    if (this.selectedSearchPinId === id) return;
+    this.selectedSearchPinId = id;
+    if (this.searchPins.length > 0) this.refreshSearchPinOverlap();
   }
 
-  setSearchPinVariant(variant: SearchPinMockupVariant) {
-    this.searchPinVariant = variant;
-    if (this.searchPins.length > 0) {
-      this.setSearchPins(this.searchPins);
-    }
+  getSelectedSearchPin(): string | null {
+    return this.selectedSearchPinId;
   }
 
   setSearchPins(pins: SearchPinInput[]) {
@@ -2721,100 +2737,85 @@ export class MapLibreMapAdapter implements CompactMapSurface, ExpandedMapSurface
     if (!map?.getSource(SEARCH_SOURCE)) return;
     this.searchPinCount = pins.length;
     this.searchPins = pins;
+    if (!pins.some((p) => p.id === this.selectedSearchPinId)) {
+      this.selectedSearchPinId = null;
+    }
     const seq = ++this.searchPinSeq;
-    const variant = this.resolveSearchPinVariant();
+    if (pins.length === 0) {
+      this.selectedSearchPinId = null;
+      (map.getSource(SEARCH_SOURCE) as GeoJSONSource).setData({
+        type: "FeatureCollection",
+        features: [],
+      });
+      this.searchPinBasemapHide?.setPins([]);
+      this.setResultDim(false);
+      return;
+    }
 
-    const write = (iconIds?: Array<string | undefined>) => {
+    const roles: AdminSearchPinRole[] = ["selected", "top", "rest", "compact"];
+    const loads = roles.map((role) => {
+      const spec = adminSearchPinSvg(role);
+      return loadMapImageFromSvg(map, spec.imageId, spec.svg, spec.width, spec.height, this.imageDpr).catch(
+        () => undefined,
+      );
+    });
+    void Promise.all(loads).then(() => {
       if (this.destroyed || this.map !== map || seq !== this.searchPinSeq) return;
+      this.writeSearchPinFeatures();
+    });
+  }
+
+  /** Recompute overlap roles + basemap hide from current camera. */
+  private refreshSearchPinOverlap() {
+    if (!this.map || this.searchPins.length === 0) return;
+    this.writeSearchPinFeatures();
+  }
+
+  private writeSearchPinFeatures() {
+    const map = this.map;
+    if (!map?.getSource(SEARCH_SOURCE) || this.searchPins.length === 0) return;
+    const projected = this.searchPins.map((p, rank) => {
+      let x = 0;
+      let y = 0;
       try {
-        if (map.getLayer(SEARCH_LAYER)) {
-          map.setLayoutProperty(SEARCH_LAYER, "icon-anchor", variant === "B" ? "center" : "bottom");
-          map.setLayoutProperty(
-            SEARCH_LAYER,
-            "text-offset",
-            variant === "B" ? [0, 1.35] : [0, 0.15],
-          );
-        }
+        const pt = map.project([p.lng, p.lat]);
+        x = pt.x;
+        y = pt.y;
       } catch {
         /* style reloading */
       }
-      (map.getSource(SEARCH_SOURCE) as GeoJSONSource).setData({
-        type: "FeatureCollection",
-        features: pins.map((p, rank) => ({
-          type: "Feature",
+      return { id: p.id, rank, x, y };
+    });
+    const resolved = resolveSearchPinOverlap(projected, this.selectedSearchPinId, SEARCH_PIN_OVERLAP_PX);
+    const byId = new Map(resolved.map((r) => [r.id, r]));
+
+    (map.getSource(SEARCH_SOURCE) as GeoJSONSource).setData({
+      type: "FeatureCollection",
+      features: this.searchPins.map((p, rank) => {
+        const r = byId.get(p.id);
+        const role: AdminSearchPinRole =
+          r?.role === "hidden" ? "compact" : (r?.role as AdminSearchPinRole) || (rank === 0 ? "top" : "rest");
+        const keep = role === "selected" || role === "top" ? 1 : 0;
+        return {
+          type: "Feature" as const,
           properties: {
             id: p.id,
             rank,
-            ...(iconIds?.[rank]
-              ? { icon: iconIds[rank] }
-              : p.category
-                ? { icon: `search-pin:${p.category}` }
-                : {}),
-            ...(p.label ? { label: p.label } : {}),
+            icon: adminSearchPinSvg(role).imageId,
+            sortKey: r?.sortKey ?? LABEL_SORT.searchBase + rank,
+            keep,
+            hidden: r?.role === "hidden" ? 1 : 0,
+            ...(p.label && r?.role !== "hidden" && role !== "compact" ? { label: p.label } : {}),
           },
-          geometry: { type: "Point", coordinates: [p.lng, p.lat] },
-        })),
-      });
-      this.raiseResultLayers();
-      this.setResultDim(pins.length > 0);
-    };
-
-    if (variant !== "default" && pins.length > 0) {
-      void import("./poiCategoryIcons")
-        .then(({ poiCategoryIconSvg, addressBadgeSvg }) => {
-          const iconIds: Array<string | undefined> = [];
-          const loads: Array<Promise<void>> = [];
-          pins.forEach((p, rank) => {
-            const catKey = p.category ?? "other";
-            const id =
-              variant === "A"
-                ? `search-pin-A:${rank === 0 ? "top" : "rest"}`
-                : variant === "B"
-                  ? `search-pin-B:${rank === 0 ? "top" : "rest"}:${catKey}`
-                  : `search-pin-C:${rank + 1}`;
-            iconIds[rank] = id;
-            const badgeSvg =
-              variant === "B"
-                ? p.category === "address"
-                  ? addressBadgeSvg()
-                  : poiCategoryIconSvg(p.category ?? "landmark")
-                : undefined;
-            const spec = searchResultPinMockupSvg(variant, { rank, badgeSvg });
-            loads.push(
-              loadMapImageFromSvg(map, id, spec.svg, spec.width, spec.height, this.imageDpr).catch(
-                () => undefined,
-              ),
-            );
-          });
-          return Promise.all(loads).then(() => iconIds);
-        })
-        .catch(() => undefined)
-        .then((iconIds) => write(iconIds));
-      return;
-    }
-
-    const cats = [...new Set(pins.map((p) => p.category).filter((c): c is NonNullable<typeof c> => !!c))];
-    if (!cats.length) {
-      write();
-      return;
-    }
-    void import("./poiCategoryIcons")
-      .then(({ poiCategoryIconSvg, addressBadgeSvg }) =>
-        Promise.all(
-          cats.map((cat) =>
-            loadMapImageFromSvg(
-              map,
-              `search-pin:${cat}`,
-              searchResultPinSvg(cat === "address" ? addressBadgeSvg() : poiCategoryIconSvg(cat), MAP_BRAND_NAVY),
-              SEARCH_RESULT_PIN_WIDTH,
-              SEARCH_RESULT_PIN_HEIGHT,
-              this.imageDpr,
-            ).catch(() => undefined),
-          ),
-        ),
-      )
-      .catch(() => undefined)
-      .then(() => write());
+          geometry: { type: "Point" as const, coordinates: [p.lng, p.lat] },
+        };
+      }),
+    });
+    this.searchPinBasemapHide?.setPins(
+      projected.filter((p) => byId.get(p.id)?.visible !== false).map((p) => ({ x: p.x, y: p.y })),
+    );
+    this.raiseResultLayers();
+    this.setResultDim(true);
   }
 
   /** Search results + the selected one stay above every POI / label layer. */

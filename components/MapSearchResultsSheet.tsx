@@ -21,6 +21,16 @@ type Props = {
   results: MapSearchPlaceResult[];
   userLocation?: { lat: number; lng: number } | null;
   onSelect: (place: MapSearchPlaceResult) => void;
+  /**
+   * Admin MapLibre: highlight the list row that matches the selected search pin
+   * (`search:${id}` / `search-N` pin id → place.id). Scrolls into view on change.
+   */
+  highlightedPlaceId?: string | null;
+  /**
+   * Admin MapLibre: first tap selects (list↔pin); calling onSelect again on the
+   * already-highlighted row opens the place card.
+   */
+  onHighlight?: (place: MapSearchPlaceResult) => void;
   onClose: () => void;
   keyboardHeight?: number;
   /**
@@ -80,6 +90,8 @@ export function MapSearchResultsSheet({
   results,
   userLocation,
   onSelect,
+  highlightedPlaceId = null,
+  onHighlight,
   onClose,
   keyboardHeight = 0,
   preferPointerSelect = false,
@@ -108,16 +120,32 @@ export function MapSearchResultsSheet({
   const [dragDelta, setDragDelta] = useState(0);
   const dragStartRef = useRef<{ y: number; wasExpanded: boolean } | null>(null);
   const lastSelectAtRef = useRef(0);
+  const rowRefs = useRef<Map<string, HTMLLIElement>>(new Map());
 
   const selectPlace = useCallback(
     (place: MapSearchPlaceResult) => {
       const now = Date.now();
       if (now - lastSelectAtRef.current < 400) return;
       lastSelectAtRef.current = now;
+      if (onHighlight) {
+        const placeKey = place.id != null ? String(place.id) : "";
+        if (highlightedPlaceId && placeKey && placeKey === highlightedPlaceId) {
+          onSelect(place);
+          return;
+        }
+        onHighlight(place);
+        return;
+      }
       onSelect(place);
     },
-    [onSelect],
+    [onSelect, onHighlight, highlightedPlaceId],
   );
+
+  useEffect(() => {
+    if (!highlightedPlaceId) return;
+    const el = rowRefs.current.get(highlightedPlaceId);
+    el?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }, [highlightedPlaceId, shownResults]);
 
   useEffect(() => {
     if (open) {
@@ -263,11 +291,22 @@ export function MapSearchResultsSheet({
           const address =
             place.road_address_name || place.address_name || (hideEmptyAddress ? "" : "주소 없음");
 
+          const placeKey = place.id != null ? String(place.id) : "";
+          const isHighlighted = !!highlightedPlaceId && placeKey === highlightedPlaceId;
           return (
-            <li key={place.id || `${place.place_name}-${place.y}-${place.x}`}>
+            <li
+              key={place.id || `${place.place_name}-${place.y}-${place.x}`}
+              ref={(node) => {
+                if (!placeKey) return;
+                if (node) rowRefs.current.set(placeKey, node);
+                else rowRefs.current.delete(placeKey);
+              }}
+              data-search-place-id={placeKey || undefined}
+            >
               <button
                 type="button"
-                className="mapSearchResultsSheetItem"
+                className={`mapSearchResultsSheetItem${isHighlighted ? " is-highlighted" : ""}`}
+                aria-current={isHighlighted ? "true" : undefined}
                 onPointerUp={
                   preferPointerSelect
                     ? (e) => {

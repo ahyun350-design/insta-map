@@ -301,8 +301,8 @@ test.describe("map-instant-2: single-instance expand + fast autocomplete + pin m
     const acPng = await page.screenshot({ path: path.join(ARTIFACT_DIR, "autocomplete-typing.png") });
     await assertMapRegionNotSolid(acPng, "autocomplete-typing");
 
-    // 3) Search result pin mockups A, B, C (dev-only flag) for 홍대베이커리 and 코엑스
-    const captureVariantsForQuery = async (query: string, slug: string) => {
+    // 3) Design A search pins (production default) for 홍대베이커리 and 코엑스
+    const capturePinsForQuery = async (query: string, slug: string) => {
       const clearBtn = dialog.getByRole("button", { name: "검색 지우기" });
       if (await clearBtn.isVisible().catch(() => false)) {
         await clearBtn.click();
@@ -313,7 +313,6 @@ test.describe("map-instant-2: single-instance expand + fast autocomplete + pin m
       const sheet = dialog.locator(".mapSearchResultsSheet");
       const sheetRow = sheet.locator(".mapSearchResultsSheetRow, .mapSearchResultsSheetItem, li button").first();
       const detailDialog = dialog.getByRole("dialog", { name: "장소 정보" });
-      // Wait for search response to settle: either loaded result rows OR exact-destination card ("코엑스").
       await expect(sheetRow.or(detailDialog).first()).toBeVisible({ timeout: 15_000 });
       if (await detailDialog.isVisible().catch(() => false)) {
         await detailDialog.getByRole("button", { name: "닫기" }).click();
@@ -332,32 +331,14 @@ test.describe("map-instant-2: single-instance expand + fast autocomplete + pin m
         )
         .toBeGreaterThan(0);
       await page.waitForTimeout(600);
-
-      for (const variant of ["A", "B", "C"] as const) {
-        await page.evaluate((v) => {
-          const dbg = (window as unknown as {
-            __PINDMAP_EXPANDED_GL__?: { setSearchPinVariant?: (x: "default" | "A" | "B" | "C") => void };
-          }).__PINDMAP_EXPANDED_GL__;
-          dbg?.setSearchPinVariant?.(v);
-        }, variant);
-        await page.waitForTimeout(450);
-        const shot = await page.screenshot({
-          path: path.join(ARTIFACT_DIR, `pin-${slug}-${variant}.png`),
-        });
-        await assertMapRegionNotSolid(shot, `pin-${slug}-${variant}`);
-      }
-
-      // Reset to default before next query
-      await page.evaluate(() => {
-        const dbg = (window as unknown as {
-          __PINDMAP_EXPANDED_GL__?: { setSearchPinVariant?: (x: "default" | "A" | "B" | "C") => void };
-        }).__PINDMAP_EXPANDED_GL__;
-        dbg?.setSearchPinVariant?.("default");
+      const shot = await page.screenshot({
+        path: path.join(ARTIFACT_DIR, `pin-${slug}-A.png`),
       });
+      await assertMapRegionNotSolid(shot, `pin-${slug}-A`);
     };
 
-    await captureVariantsForQuery("홍대베이커리", "hongdae");
-    await captureVariantsForQuery("코엑스", "coex");
+    await capturePinsForQuery("홍대베이커리", "hongdae");
+    await capturePinsForQuery("코엑스", "coex");
 
     await context.close();
   });

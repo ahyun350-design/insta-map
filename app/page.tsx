@@ -385,7 +385,6 @@ import {
 } from "@/lib/mapSurface/mapPoiTap";
 import { ADDRESS_BADGE_COLOR, addressBadgeSvg, type PoiCategoryId } from "@/lib/mapSurface/poiCategoryIcons";
 import { trackMapGlTiming } from "@/lib/mapSurface/mapGlTelemetry";
-import type { SearchPinMockupVariant } from "@/lib/mapPinImages";
 import type { SearchPinCategory } from "@/lib/mapSurface/types";
 import { visibleSheetInset } from "@/lib/mapSurface/cameraPadding";
 import type { ExpandedMapSurface } from "@/lib/mapSurface";
@@ -2144,6 +2143,11 @@ function HomePageContent() {
   mapSearchSortModeRef.current = mapSearchSortMode;
   /** Search result pins currently drawn (Kakao credit while Kakao rows are pinned). */
   const [searchPinsShown, setSearchPinsShown] = useState(false);
+  /** Admin MapLibre: list ↔ search-pin selection (place.id string). */
+  const [highlightedSearchPlaceId, setHighlightedSearchPlaceId] = useState<string | null>(null);
+  const highlightedSearchPlaceIdRef = useRef<string | null>(null);
+  highlightedSearchPlaceIdRef.current = highlightedSearchPlaceId;
+  const selectedSearchPinIdRef = useRef<string | null>(null);
   /** Admin MapLibre search: field focus (autocomplete) + this device's recent queries. */
   const [adminSearchFocused, setAdminSearchFocused] = useState(false);
   const [adminSearchComposing, setAdminSearchComposing] = useState(false);
@@ -2948,7 +2952,12 @@ function HomePageContent() {
   /** 확장 지도 검색 결과 핀·픽셀 매칭 후보 제거 — 검색 초기화·새 검색 시에만 호출 */
   const clearSearchResultPins = useCallback(() => {
     const gl = getExpandedMapLibreAdapter(expandedMapRef.current);
-    if (gl) gl.clearSearchPins();
+    if (gl) {
+      gl.setSelectedSearchPin?.(null);
+      gl.clearSearchPins();
+    }
+    selectedSearchPinIdRef.current = null;
+    setHighlightedSearchPlaceId(null);
     setSearchPinsShown(false);
     mapSearchResultPinsRef.current.forEach((m) => {
       try {
@@ -2964,6 +2973,29 @@ function HomePageContent() {
     void clearNativeMarkers("search-");
     clearNativeMarkerClickHandlers("search-");
   }, []);
+
+  /** Resolve search pin id for a results-sheet row (pin keys are search:… / search-N). */
+  const searchPinIdForPlace = useCallback((place: MapSearchPlaceResult | AdminSearchRow) => {
+    const placeKey = place.id != null ? String(place.id) : "";
+    for (const [pinId, row] of searchPinPlaceByIdRef.current) {
+      if (row === place) return pinId;
+      if (placeKey && row?.id != null && String(row.id) === placeKey) return pinId;
+    }
+    return null;
+  }, []);
+
+  /** List ↔ pin: grow selected red pin + highlight row (sheet stays open). */
+  const highlightAdminSearchPlace = useCallback(
+    (place: MapSearchPlaceResult | AdminSearchRow) => {
+      const placeKey = place.id != null ? String(place.id) : "";
+      const pinId = searchPinIdForPlace(place);
+      selectedSearchPinIdRef.current = pinId;
+      setHighlightedSearchPlaceId(placeKey || null);
+      const gl = getExpandedMapLibreAdapter(expandedMapRef.current);
+      gl?.setSelectedSearchPin?.(pinId);
+    },
+    [searchPinIdForPlace],
+  );
 
   const addSearchResultPins = useCallback(
     (places: any[], onMarkerClick: (place: any) => void, opts?: { chipIcon?: PoiCategoryId }) => {
@@ -15242,7 +15274,14 @@ function HomePageContent() {
       },
       onSearchPinClick: (pinId) => {
         const place = searchPinPlaceByIdRef.current.get(pinId);
-        if (place) openAdminSearchRowRef.current(place, "maplibre-search-pin");
+        if (!place) return;
+        if (selectedSearchPinIdRef.current === pinId) {
+          openAdminSearchRowRef.current(place, "maplibre-search-pin");
+          return;
+        }
+        selectedSearchPinIdRef.current = pinId;
+        setHighlightedSearchPlaceId(place.id != null ? String(place.id) : null);
+        getExpandedMapLibreAdapter(expandedMapRef.current)?.setSelectedSearchPin?.(pinId);
       },
       onDiscoverPinClick: (poiId) => {
         void openDiscoverPlaceSheetRef.current(String(poiId));
@@ -15308,8 +15347,10 @@ function HomePageContent() {
           getExpandedMapLibreAdapter(expandedMapRef.current)?.searchPinState() ?? null,
         searchPinPoints: () =>
           getExpandedMapLibreAdapter(expandedMapRef.current)?.searchPinPoints() ?? [],
-        setSearchPinVariant: (v: SearchPinMockupVariant) =>
-          getExpandedMapLibreAdapter(expandedMapRef.current)?.setSearchPinVariant?.(v),
+        setSelectedSearchPin: (id: string | null) =>
+          getExpandedMapLibreAdapter(expandedMapRef.current)?.setSelectedSearchPin?.(id),
+        getSelectedSearchPin: () =>
+          getExpandedMapLibreAdapter(expandedMapRef.current)?.getSelectedSearchPin?.() ?? null,
         getTransitPathEnds: () =>
           getExpandedMapLibreAdapter(expandedMapRef.current)?.getTransitPathEnds() ?? [],
       };
@@ -15524,7 +15565,14 @@ function HomePageContent() {
           },
           onSearchPinClick: (pinId) => {
             const place = searchPinPlaceByIdRef.current.get(pinId);
-            if (place) openAdminSearchRowRef.current(place, "maplibre-search-pin");
+            if (!place) return;
+            if (selectedSearchPinIdRef.current === pinId) {
+              openAdminSearchRowRef.current(place, "maplibre-search-pin");
+              return;
+            }
+            selectedSearchPinIdRef.current = pinId;
+            setHighlightedSearchPlaceId(place.id != null ? String(place.id) : null);
+            getExpandedMapLibreAdapter(expandedMapRef.current)?.setSelectedSearchPin?.(pinId);
           },
           onDiscoverPinClick: (poiId) => {
             void openDiscoverPlaceSheetRef.current(poiId);
@@ -15616,7 +15664,8 @@ function HomePageContent() {
                   project?: (lat: number, lng: number) => { x: number; y: number } | null;
                   searchPinState?: () => { search: number; focus: string | null; dimmed: boolean; onTop: boolean } | null;
                   searchPinPoints?: () => Array<{ id: string; x: number; y: number }>;
-                  setSearchPinVariant?: (v: SearchPinMockupVariant) => void;
+                  setSelectedSearchPin?: (id: string | null) => void;
+                  getSelectedSearchPin?: () => string | null;
                   getTransitPathEnds?: () => Array<{
                     kind: string;
                     start: { lat: number; lng: number };
@@ -15719,8 +15768,11 @@ function HomePageContent() {
                   getExpandedMapLibreAdapter(expandedMapRef.current)?.searchPinState() ?? null,
                 searchPinPoints: () =>
                   getExpandedMapLibreAdapter(expandedMapRef.current)?.searchPinPoints() ?? [],
-                setSearchPinVariant: (v: SearchPinMockupVariant) =>
-                  getExpandedMapLibreAdapter(expandedMapRef.current)?.setSearchPinVariant?.(v),
+                setSelectedSearchPin: (id: string | null) =>
+                  getExpandedMapLibreAdapter(expandedMapRef.current)?.setSelectedSearchPin?.(id),
+                getSelectedSearchPin: () =>
+                  getExpandedMapLibreAdapter(expandedMapRef.current)?.getSelectedSearchPin?.() ??
+                  null,
                 getTransitPathEnds: () =>
                   getExpandedMapLibreAdapter(expandedMapRef.current)?.getTransitPathEnds() ?? [],
               };
@@ -21054,6 +21106,21 @@ function HomePageContent() {
                                 },
                               }
                             : {})}
+                          highlightedPlaceId={
+                            useMapLibreExpandedChrome ? highlightedSearchPlaceId : null
+                          }
+                          onHighlight={
+                            useMapLibreExpandedChrome
+                              ? (place) => {
+                                  highlightAdminSearchPlace(place);
+                                  const py = parseFloat(String(place.y ?? ""));
+                                  const px = parseFloat(String(place.x ?? ""));
+                                  if (Number.isFinite(py) && Number.isFinite(px)) {
+                                    void prefetchZ14Around(py, px);
+                                  }
+                                }
+                              : undefined
+                          }
                           onSelect={(place) => {
                             // Snapshot list before card so close can restore sheet + scroll.
                             if (mapSearchResultsRef.current.length > 0) {

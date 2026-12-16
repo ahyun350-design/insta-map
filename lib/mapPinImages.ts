@@ -75,15 +75,14 @@ export function focusBadgeMarkerSvg(
   return `<svg xmlns="http://www.w3.org/2000/svg" width="48" height="58" viewBox="0 0 48 58"><defs><filter id="s" x="-40%" y="-30%" width="180%" height="180%">${shadow}</filter></defs><path filter="url(#s)" d="M24 1C11.3 1 1 11.3 1 24c0 17.5 23 33 23 33s23-15.5 23-33C47 11.3 36.7 1 24 1z" fill="${fillColor}" stroke="${stroke}" stroke-width="2.5"/><circle cx="24" cy="24" r="15" fill="white" opacity="0.95"/>${badge}</svg>`;
 }
 
-/** Admin search / chip result pin (CSS px); the selected one is drawn 1.2×. */
+/**
+ * Legacy navy + badge pin (focus/card path when a search result is opened).
+ * Distinct from admin list search pins (red Design A).
+ */
 export const SEARCH_RESULT_PIN_WIDTH = 32;
 export const SEARCH_RESULT_PIN_HEIGHT = 40;
 export const SEARCH_RESULT_PIN_SELECTED_SCALE = 1.2;
 
-/**
- * Admin search / chip result: brand-navy drop pin with a white rim and shadow, the category
- * badge (same as the basemap POI icon) inside. Selected adds a soft halo and a thicker rim.
- */
 export function searchResultPinSvg(badgeSvg: string, navy: string, opts?: { selected?: boolean }): string {
   const selected = opts?.selected === true;
   const badge = badgeSvg
@@ -93,67 +92,39 @@ export function searchResultPinSvg(badgeSvg: string, navy: string, opts?: { sele
   return `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="40" viewBox="0 0 32 40"><defs><filter id="s" x="-40%" y="-30%" width="180%" height="180%"><feDropShadow dx="0" dy="1.4" stdDeviation="1.3" flood-color="#000000" flood-opacity="0.38"/></filter></defs>${halo}<path filter="url(#s)" d="M16 1.5C8.5 1.5 2.5 7.5 2.5 15c0 10 13.5 23.5 13.5 23.5S29.5 25 29.5 15C29.5 7.5 23.5 1.5 16 1.5z" fill="${navy}" stroke="#ffffff" stroke-width="${selected ? 3 : 2.2}"/><circle cx="16" cy="15" r="10.5" fill="#ffffff"/>${badge}</svg>`;
 }
 
-/** Dev-only mockup variants for search result pins (NOT enabled in production). */
-export type SearchPinMockupVariant = "default" | "A" | "B" | "C";
+/** Admin search result pin roles (Naver-style red classic drop, no category icon). */
+export type AdminSearchPinRole = "selected" | "top" | "rest" | "compact";
+
+export type AdminSearchPinSpec = { svg: string; width: number; height: number; imageId: string };
 
 /**
- * Dev-only search pin mockup SVG generator:
- * - A: Naver-style red classic drop pin (no icon, rank #1 emphasized)
- * - B: Category-colored circular pin + white icon (no navy drop border)
- * - C: Numbered pin (1, 2, 3... matching result list order)
+ * Admin MapLibre search pins — Design A as production default:
+ * red classic drop, white center dot, no icon; #1 larger + soft halo;
+ * selected larger + deeper red + thicker white rim.
  */
-export function searchResultPinMockupSvg(
-  variant: Exclude<SearchPinMockupVariant, "default">,
-  opts: {
-    rank: number;
-    badgeSvg?: string;
-    selected?: boolean;
-  },
-): { svg: string; width: number; height: number } {
-  const isTop = opts.rank === 0;
-  const selected = opts.selected === true;
-
-  if (variant === "A") {
-    const w = selected ? 42 : isTop ? 38 : 28;
-    const h = selected ? 52 : isTop ? 48 : 36;
-    const fill = selected ? "#D32F2F" : isTop ? "#FF3B30" : "#F44336";
-    const halo = selected
-      ? `<circle cx="16" cy="14.5" r="15" fill="#FF3B30" opacity="0.28"/>`
-      : isTop
-        ? `<circle cx="16" cy="14.5" r="14.5" fill="#FF3B30" opacity="0.2"/>`
-        : "";
-    const dotR = isTop || selected ? 5.2 : 4.4;
-    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 32 40"><defs><filter id="sa" x="-40%" y="-30%" width="180%" height="180%"><feDropShadow dx="0" dy="1.4" stdDeviation="1.4" flood-color="#000000" flood-opacity="0.36"/></filter></defs>${halo}<path filter="url(#sa)" d="M16 1.5C8.8 1.5 3 7.3 3 14.5c0 9.8 13 24 13 24s13-14.2 13-24C29 7.3 23.2 1.5 16 1.5z" fill="${fill}" stroke="#ffffff" stroke-width="${selected ? 2.8 : isTop ? 2.4 : 2}"/><circle cx="16" cy="14.5" r="${dotR}" fill="#ffffff"/></svg>`;
-    return { svg, width: w, height: h };
+export function adminSearchPinSvg(role: AdminSearchPinRole): AdminSearchPinSpec {
+  if (role === "selected") {
+    const w = 42;
+    const h = 52;
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 32 40"><defs><filter id="sa" x="-40%" y="-30%" width="180%" height="180%"><feDropShadow dx="0" dy="1.4" stdDeviation="1.4" flood-color="#000000" flood-opacity="0.36"/></filter></defs><circle cx="16" cy="14.5" r="15" fill="#FF3B30" opacity="0.28"/><path filter="url(#sa)" d="M16 1.5C8.8 1.5 3 7.3 3 14.5c0 9.8 13 24 13 24s13-14.2 13-24C29 7.3 23.2 1.5 16 1.5z" fill="#C62828" stroke="#ffffff" stroke-width="3"/><circle cx="16" cy="14.5" r="5.2" fill="#ffffff"/></svg>`;
+    return { svg, width: w, height: h, imageId: "search-pin-A:selected" };
   }
-
-  if (variant === "B") {
-    const size = selected ? 40 : isTop ? 36 : 30;
-    const inner = (opts.badgeSvg ?? "")
-      .replace(/^\s*<svg\b[^>]*>/, `<svg x="4" y="4" width="28" height="28" viewBox="0 0 24 24">`)
-      .trim();
-    const halo = selected
-      ? `<circle cx="18" cy="18" r="17.2" fill="#111111" opacity="0.18"/>`
-      : isTop
-        ? `<circle cx="18" cy="18" r="16.8" fill="#111111" opacity="0.1"/>`
-        : "";
-    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 36 36"><defs><filter id="sb" x="-40%" y="-40%" width="180%" height="180%"><feDropShadow dx="0" dy="1.4" stdDeviation="1.4" flood-color="#000000" flood-opacity="0.32"/></filter></defs>${halo}<g filter="url(#sb)"><circle cx="18" cy="18" r="14.5" fill="#ffffff"/>${inner}<circle cx="18" cy="18" r="14.2" fill="none" stroke="#ffffff" stroke-width="${selected ? 2.6 : 1.8}"/></g></svg>`;
-    return { svg, width: size, height: size };
+  if (role === "top") {
+    const w = 38;
+    const h = 48;
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 32 40"><defs><filter id="sa" x="-40%" y="-30%" width="180%" height="180%"><feDropShadow dx="0" dy="1.4" stdDeviation="1.4" flood-color="#000000" flood-opacity="0.36"/></filter></defs><circle cx="16" cy="14.5" r="14.5" fill="#FF3B30" opacity="0.2"/><path filter="url(#sa)" d="M16 1.5C8.8 1.5 3 7.3 3 14.5c0 9.8 13 24 13 24s13-14.2 13-24C29 7.3 23.2 1.5 16 1.5z" fill="#FF3B30" stroke="#ffffff" stroke-width="2.4"/><circle cx="16" cy="14.5" r="5.2" fill="#ffffff"/></svg>`;
+    return { svg, width: w, height: h, imageId: "search-pin-A:top" };
   }
-
-  // Variant C: Numbered pin (1, 2, 3...)
-  const num = Math.max(1, opts.rank + 1);
-  const w = selected ? 38 : isTop ? 34 : 28;
-  const h = selected ? 46 : isTop ? 42 : 35;
-  const fill = selected ? "#1A2A7A" : isTop ? "#E53935" : "#262B33";
-  const fontSize = num >= 10 ? 12 : 14;
-  const halo = selected
-    ? `<circle cx="16" cy="14.5" r="15" fill="#1A2A7A" opacity="0.24"/>`
-    : isTop
-      ? `<circle cx="16" cy="14.5" r="14.2" fill="#E53935" opacity="0.18"/>`
-      : "";
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 32 40"><defs><filter id="sc" x="-40%" y="-30%" width="180%" height="180%"><feDropShadow dx="0" dy="1.4" stdDeviation="1.3" flood-color="#000000" flood-opacity="0.36"/></filter></defs>${halo}<path filter="url(#sc)" d="M16 1.5C8.8 1.5 3 7.3 3 14.5c0 9.6 13 23.8 13 23.8s13-14.2 13-23.8C29 7.3 23.2 1.5 16 1.5z" fill="${fill}" stroke="#ffffff" stroke-width="${selected ? 2.8 : 2.2}"/><text x="16" y="19.5" text-anchor="middle" font-family="system-ui,-apple-system,sans-serif" font-size="${fontSize}" font-weight="800" fill="#ffffff">${num}</text></svg>`;
-  return { svg, width: w, height: h };
+  if (role === "compact") {
+    const w = 20;
+    const h = 26;
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 32 40"><defs><filter id="sa" x="-40%" y="-30%" width="180%" height="180%"><feDropShadow dx="0" dy="1.2" stdDeviation="1.1" flood-color="#000000" flood-opacity="0.32"/></filter></defs><path filter="url(#sa)" d="M16 1.5C8.8 1.5 3 7.3 3 14.5c0 9.8 13 24 13 24s13-14.2 13-24C29 7.3 23.2 1.5 16 1.5z" fill="#EF5350" stroke="#ffffff" stroke-width="1.8"/><circle cx="16" cy="14.5" r="3.8" fill="#ffffff"/></svg>`;
+    return { svg, width: w, height: h, imageId: "search-pin-A:compact" };
+  }
+  const w = 28;
+  const h = 36;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 32 40"><defs><filter id="sa" x="-40%" y="-30%" width="180%" height="180%"><feDropShadow dx="0" dy="1.4" stdDeviation="1.4" flood-color="#000000" flood-opacity="0.36"/></filter></defs><path filter="url(#sa)" d="M16 1.5C8.8 1.5 3 7.3 3 14.5c0 9.8 13 24 13 24s13-14.2 13-24C29 7.3 23.2 1.5 16 1.5z" fill="#F44336" stroke="#ffffff" stroke-width="2"/><circle cx="16" cy="14.5" r="4.4" fill="#ffffff"/></svg>`;
+  return { svg, width: w, height: h, imageId: "search-pin-A:rest" };
 }
 
 /** Native my-location ring (~27 pt). */

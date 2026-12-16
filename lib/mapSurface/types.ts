@@ -1,7 +1,5 @@
 import type { PoiCategoryId } from "./poiCategoryIcons";
 import type { MapPoiTap } from "./mapPoiTap";
-import type { SearchPinMockupVariant } from "@/lib/mapPinImages";
-
 export type MapLatLng = { lat: number; lng: number };
 
 export type ReparentMapCallbacks = {
@@ -212,8 +210,9 @@ export type ExpandedMapSurface = CompactMapSurface & {
   onBearingChange: (cb: (bearing: number) => void) => () => void;
   setSearchPins: (pins: SearchPinInput[]) => void;
   clearSearchPins: () => void;
-  /** Dev-only mockup switcher (default stays production searchResultPinSvg). */
-  setSearchPinVariant?: (variant: SearchPinMockupVariant) => void;
+  /** List ↔ pin selection (Design A selected style). */
+  setSelectedSearchPin: (id: string | null) => void;
+  getSelectedSearchPin: () => string | null;
   /** E2E / QA: search result pins on the map + the focus pin's image id (null = none). */
   searchPinState: () => { search: number; focus: string | null; dimmed: boolean; onTop: boolean };
   /** Fit several search results above the given sheet inset; an earlier card's inset is cleared. */
