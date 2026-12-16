@@ -1,5 +1,12 @@
+const path = require("path");
+
 /** @type {import('next').NextConfig} */
 const nextConfig = {
+  // Isolate from a stray ~/package-lock.json that Next otherwise treats as workspace root.
+  outputFileTracingRoot: path.join(__dirname),
+  turbopack: {
+    root: path.join(__dirname),
+  },
   allowedDevOrigins: ['192.168.0.60'],
   async headers() {
     return [

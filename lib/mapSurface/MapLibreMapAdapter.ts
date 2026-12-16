@@ -158,12 +158,11 @@ const COURSE_CIRCLE_LAYER = "compact-course-circles";
 const COURSE_NUMBER_LAYER = "compact-course-numbers";
 const COURSE_LABEL_LAYER = "compact-course-labels";
 const SEARCH_IMAGE_ID = "pindmap-search-pin";
-/** Faded while search results are on the map (stations / place names / roads excluded). */
+/** Soft-dim shop/상가/tour/landmark *icons* while search results show (labels stay). */
 const RESULT_DIM_LAYER =
   /^(shop_poi_label_|sangga_shop_label_|tour_poi_label_|korea_landmark_tier|label_korea_landmark_overlay|landmark_)/;
-/** General POI fade while search results are on (Naver-like softer backdrop). */
-/** Hide (not just fade) shop/tour/landmark icons while search pins are up. */
-const RESULT_DIM_OPACITY = 0;
+/** Soft icon fade only — overlapping POI icons hard-hidden via searchPinBasemapHide. */
+const RESULT_DIM_ICON_OPACITY = 0.22;
 /** Discover dots only at MapLibre zoom ≥ 11. */
 const DISCOVER_MIN_ZOOM = 11;
 
@@ -2832,8 +2831,9 @@ export class MapLibreMapAdapter implements CompactMapSurface, ExpandedMapSurface
   }
 
   /**
-   * While results are shown, shop / 상가 / 관광 / landmark icons and labels fade to 0.35;
-   * stations, place names and roads keep their look. Off restores the saved paint values.
+   * While results are shown, soft-dim shop / 상가 / 관광 / landmark *icons* only.
+   * Text labels (and stations / roads / buildings) stay; overlapping POI icons are
+   * hard-hidden by searchPinBasemapHide.
    */
   private setResultDim(on: boolean) {
     const map = this.map;
@@ -2844,7 +2844,7 @@ export class MapLibreMapAdapter implements CompactMapSurface, ExpandedMapSurface
       if (!RESULT_DIM_LAYER.test(layer.id)) continue;
       const props =
         layer.type === "symbol"
-          ? (["icon-opacity", "text-opacity"] as const)
+          ? (["icon-opacity"] as const)
           : layer.type === "circle"
             ? (["circle-opacity", "circle-stroke-opacity"] as const)
             : null;
@@ -2854,7 +2854,7 @@ export class MapLibreMapAdapter implements CompactMapSurface, ExpandedMapSurface
         try {
           if (on) {
             this.resultDimSaved.set(key, map.getPaintProperty(layer.id, prop));
-            map.setPaintProperty(layer.id, prop, RESULT_DIM_OPACITY);
+            map.setPaintProperty(layer.id, prop, RESULT_DIM_ICON_OPACITY);
           } else if (this.resultDimSaved.has(key)) {
             map.setPaintProperty(layer.id, prop, this.resultDimSaved.get(key) as never);
           }

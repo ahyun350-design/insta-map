@@ -4,13 +4,18 @@
  */
 type LatLng = { lat: number; lng: number };
 
-/** Results within this distance of the search point count as "nearby". */
-export const SEARCH_NEAR_M = 2000;
-/** Fit at most this many nearest results. */
+/** Results within this distance of #1 count as the fit cluster. */
+export const SEARCH_FIT_AROUND_TOP_M = 2000;
+/** Fit at most this many results. */
 export const SEARCH_FIT_MAX = 10;
+/** Prefer at least this many top-ranked points in the fit when available. */
+export const SEARCH_FIT_MIN = 5;
 /** 재검색: map moved this far from the search point, or the zoom changed by a level. */
 export const RESEARCH_MOVE_M = 300;
 export const RESEARCH_LEVEL_DELTA = 1;
+
+/** @deprecated kept for callers/tests that still import the old near-origin radius name. */
+export const SEARCH_NEAR_M = SEARCH_FIT_AROUND_TOP_M;
 
 function distanceM(a: LatLng, b: LatLng): number {
   const r = 6371000;
@@ -27,21 +32,38 @@ export type SearchCameraPlan =
   | { kind: "none" };
 
 /**
- * Never fly to #1 by default: when results lie near the search point, only fit the nearest
- * (≤10) of them; jump to #1 only when nothing is nearby.
+ * Fit top results around #1 (maxZoom ~16 via fitSearchResultsOn).
+ * Prefer points within SEARCH_FIT_AROUND_TOP_M of #1; ensure at least SEARCH_FIT_MIN
+ * top-ranked points when available. Single result → goto. Exact-destination card
+ * is handled by the caller (shouldAutoOpenExactDestination), not here.
+ *
+ * `origin` is kept for API compatibility (research / distance UI) but no longer
+ * gates the camera — far-from-origin searches must still fit the result cluster.
  */
-export function planSearchCamera(rankedPoints: LatLng[], origin: LatLng | null): SearchCameraPlan {
+export function planSearchCamera(rankedPoints: LatLng[], _origin: LatLng | null): SearchCameraPlan {
   const pts = rankedPoints.filter((p) => Number.isFinite(p.lat) && Number.isFinite(p.lng));
   if (!pts.length) return { kind: "none" };
-  if (!origin) return { kind: "goto", point: pts[0]! };
-  const near = pts
-    .map((p) => ({ p, d: distanceM(origin, p) }))
-    .filter((x) => x.d <= SEARCH_NEAR_M)
-    .sort((a, b) => a.d - b.d)
-    .slice(0, SEARCH_FIT_MAX)
-    .map((x) => x.p);
-  if (!near.length) return { kind: "goto", point: pts[0]! };
-  return { kind: "fit", points: near };
+  if (pts.length === 1) return { kind: "goto", point: pts[0]! };
+
+  const top = pts[0]!;
+  const aroundTop = pts.filter((p) => distanceM(top, p) <= SEARCH_FIT_AROUND_TOP_M);
+  const want = Math.min(SEARCH_FIT_MAX, Math.max(SEARCH_FIT_MIN, aroundTop.length || pts.length));
+
+  let fit: LatLng[];
+  if (aroundTop.length >= 2) {
+    // Cluster around #1, but pad with next ranked so we keep ≥ SEARCH_FIT_MIN when possible.
+    const chosen = [...aroundTop];
+    for (const p of pts) {
+      if (chosen.length >= want) break;
+      if (!chosen.includes(p)) chosen.push(p);
+    }
+    fit = chosen.slice(0, SEARCH_FIT_MAX);
+  } else {
+    fit = pts.slice(0, Math.min(SEARCH_FIT_MAX, Math.max(SEARCH_FIT_MIN, pts.length)));
+  }
+
+  if (fit.length >= 2) return { kind: "fit", points: fit };
+  return { kind: "goto", point: top };
 }
 
 export type ResearchView = { center: LatLng; level: number };
