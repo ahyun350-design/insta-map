@@ -1,6 +1,7 @@
 import { supabase } from "@/lib/supabase";
 import { track } from "@/lib/track";
 import { noteMapGlFallbackForAutoOff } from "./mapGlAutoOff";
+import { isNcpTileHost } from "./tileHostExp";
 
 export type MapGlSurface = "compact" | "expanded" | "public_list";
 export type MapGlFallbackReason =
@@ -33,6 +34,25 @@ export type MapGlTimingMeta = {
   first_visible_ms: number;
   /** 1 if last-frame snapshot was shown before live map */
   snapshot_used: 0 | 1;
+  /** Active Korea tile host code ("ncp" | "supabase") */
+  tile_host?: "ncp" | "supabase";
+  /** 1 when expanded map reused the already-rendered compact MapLibre instance */
+  reused_instance?: 0 | 1;
+  /** Tap-to-visible ms for expanded open */
+  open_ms?: number;
+};
+
+export type SuggestTimingMeta = {
+  /** Input (change / compositionupdate) -> list visible ms */
+  ms: number;
+  /** Data source path code */
+  path: "client" | "server";
+  /** 1 when triggered during IME composition (compositionupdate) */
+  composing: 0 | 1;
+  /** Number of rendered suggest items */
+  hits: number;
+  /** Query length (chars only, never query text) */
+  q_len: number;
 };
 
 function safeMs(v: number): number {
@@ -126,6 +146,11 @@ export function trackMapGlTiming(
         pins_ms: safeMs(phases.pins_ms),
         first_visible_ms: safeMs(phases.first_visible_ms),
         snapshot_used: phases.snapshot_used === 1 ? 1 : 0,
+        tile_host: isNcpTileHost() ? "ncp" : "supabase",
+        ...(phases.reused_instance !== undefined
+          ? { reused_instance: phases.reused_instance === 1 ? 1 : 0 }
+          : {}),
+        ...(phases.open_ms !== undefined ? { open_ms: safeMs(phases.open_ms) } : {}),
       };
 
       const { error } = await supabase.from("user_events").insert({
@@ -138,6 +163,46 @@ export function trackMapGlTiming(
       }
     } catch (err) {
       console.warn("[track] map_gl_timing", err);
+    }
+  })();
+}
+
+/**
+ * Admin MapLibre autocomplete timing (suggest_timing).
+ * Numbers and short codes only (never query strings or place names).
+ */
+export function trackSuggestTiming(phases: SuggestTimingMeta): void {
+  const meta: SuggestTimingMeta = {
+    ms: safeMs(phases.ms),
+    path: phases.path === "client" ? "client" : "server",
+    composing: phases.composing === 1 ? 1 : 0,
+    hits: Math.max(0, Math.round(Number(phases.hits) || 0)),
+    q_len: Math.max(0, Math.round(Number(phases.q_len) || 0)),
+  };
+  try {
+    if (typeof window !== "undefined") {
+      (window as unknown as { __PINDMAP_SUGGEST_TIMING__?: SuggestTimingMeta }).__PINDMAP_SUGGEST_TIMING__ = meta;
+    }
+  } catch {
+    /* noop */
+  }
+  void (async () => {
+    try {
+      const {
+        data: { session },
+      } = await supabase.auth.getSession();
+      const userId = session?.user?.id;
+      if (!userId) return;
+      const { error } = await supabase.from("user_events").insert({
+        user_id: userId,
+        event: "suggest_timing",
+        meta,
+      });
+      if (error) {
+        console.warn("[track] suggest_timing", error.message);
+      }
+    } catch (err) {
+      console.warn("[track] suggest_timing", err);
     }
   })();
 }

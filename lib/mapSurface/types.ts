@@ -1,6 +1,18 @@
 import type { PoiCategoryId } from "./poiCategoryIcons";
+import type { MapPoiTap } from "./mapPoiTap";
+import type { SearchPinMockupVariant } from "@/lib/mapPinImages";
 
 export type MapLatLng = { lat: number; lng: number };
+
+export type ReparentMapCallbacks = {
+  onPinClick?: (pinId: string) => void;
+  onSearchPinClick?: (pinId: string) => void;
+  onCourseStopClick?: (stopId: string) => void;
+  onDiscoverPinClick?: (poiId: string) => void;
+  onMapPoiClick?: (tap: MapPoiTap) => void;
+  onMapClickEmpty?: () => void;
+  isSurfaceVisible?: () => boolean;
+};
 
 export type CompactPinInput = {
   id: string;
@@ -155,6 +167,16 @@ export type CompactMapSurface = {
   ) => void;
   /** Admin minimap last-frame JPEG data URL (null if canvas unavailable). */
   captureSnapshotDataUrl: (quality?: number) => Promise<string | null>;
+  /**
+   * Single-instance expand/collapse: move this live MapLibre canvas into
+   * `targetContainer`, switch mode ("compact" | "expanded"), rebind callbacks,
+   * and run `map.resize()` once synchronously.
+   */
+  reparentTo: (
+    targetContainer: HTMLElement,
+    nextMode: "compact" | "expanded",
+    callbacks?: ReparentMapCallbacks,
+  ) => void;
   destroy: () => void;
 };
 
@@ -190,6 +212,8 @@ export type ExpandedMapSurface = CompactMapSurface & {
   onBearingChange: (cb: (bearing: number) => void) => () => void;
   setSearchPins: (pins: SearchPinInput[]) => void;
   clearSearchPins: () => void;
+  /** Dev-only mockup switcher (default stays production searchResultPinSvg). */
+  setSearchPinVariant?: (variant: SearchPinMockupVariant) => void;
   /** E2E / QA: search result pins on the map + the focus pin's image id (null = none). */
   searchPinState: () => { search: number; focus: string | null; dimmed: boolean; onTop: boolean };
   /** Fit several search results above the given sheet inset; an earlier card's inset is cleared. */

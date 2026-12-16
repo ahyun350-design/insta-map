@@ -306,7 +306,7 @@ import {
   type PlacePostsListData,
 } from "@/components/PlacePostsListScreen";
 import { MapSearchResultsSheet, type MapSearchPlaceResult } from "@/components/MapSearchResultsSheet";
-import { AdminMapSearchSuggest } from "@/components/AdminMapSearchSuggest";
+import { AdminMapSearchSuggest, type SuggestFetchResult } from "@/components/AdminMapSearchSuggest";
 import { AdminMapCategoryChips } from "@/components/AdminMapCategoryChips";
 import {
   categoryChip,
@@ -384,6 +384,8 @@ import {
   type MapPoiTap,
 } from "@/lib/mapSurface/mapPoiTap";
 import { ADDRESS_BADGE_COLOR, addressBadgeSvg, type PoiCategoryId } from "@/lib/mapSurface/poiCategoryIcons";
+import { trackMapGlTiming } from "@/lib/mapSurface/mapGlTelemetry";
+import type { SearchPinMockupVariant } from "@/lib/mapPinImages";
 import type { SearchPinCategory } from "@/lib/mapSurface/types";
 import { visibleSheetInset } from "@/lib/mapSurface/cameraPadding";
 import type { ExpandedMapSurface } from "@/lib/mapSurface";
@@ -2045,6 +2047,9 @@ function HomePageContent() {
   const [expandedMapRevealReady, setExpandedMapRevealReady] = useState(false);
   const [expandedMapClipFrom, setExpandedMapClipFrom] = useState<string | null>(null);
   const lastCompactCameraRef = useRef<{ lat: number; lng: number; zoom: number; bearing: number } | null>(null);
+  /** Single-instance admin MapLibre adapter shared between compact and expanded surfaces. */
+  const sharedMapLibreAdapterRef = useRef<ExpandedMapSurface | null>(null);
+  const expandedOpenTapAtRef = useRef<number | null>(null);
   const expandedMapLibreFallbackToastedRef = useRef(false);
   const expandedMapLibreMountGenRef = useRef(0);
   const expandedMapGlRecoveringRef = useRef(false);
@@ -2141,6 +2146,8 @@ function HomePageContent() {
   const [searchPinsShown, setSearchPinsShown] = useState(false);
   /** Admin MapLibre search: field focus (autocomplete) + this device's recent queries. */
   const [adminSearchFocused, setAdminSearchFocused] = useState(false);
+  const [adminSearchComposing, setAdminSearchComposing] = useState(false);
+  const adminSearchInputAtRef = useRef<number>(0);
   const [adminRecentSearches, setAdminRecentSearches] = useState<string[]>([]);
   /** Admin MapLibre discover layer — session-only, default off. */
   const [discoverLayerOn, setDiscoverLayerOn] = useState(false);
@@ -9588,9 +9595,19 @@ function HomePageContent() {
     handleSavedPlaceClick(place, { returnTo });
   };
 
+  /** Single-instance promotion callback (defined after expanded handlers to avoid TDZ). */
+  const promoteCompactToExpandedRef = useRef<((tapT0: number) => boolean) | null>(null);
+
   const openMapFullscreen = useCallback(() => {
     track("map_fullscreen_open");
-    // Free WebGL before expanded MapLibre mounts (compact kept alive → dual context → contextlost).
+    const tapT0 = typeof performance !== "undefined" ? performance.now() : Date.now();
+    expandedOpenTapAtRef.current = tapT0;
+    // Fast path: promote the already-rendered compact MapLibre instance directly into
+    // the full-screen slot (0 destroy, 0 WebGL recreate, 1 synchronous resize before reveal).
+    if (promoteCompactToExpandedRef.current?.(tapT0)) {
+      return;
+    }
+    // Fallback path: free compact WebGL before expanded mounts (single context budget).
     const map = mapRef.current;
     if (isCompactMapLibre(map)) {
       try {
@@ -13458,22 +13475,22 @@ function HomePageContent() {
   /** Ephemeral in-flight presearch from typing (display-only, never cached/persisted). */
   const adminPresearchRef = useRef<{ query: string; hits: OurHit[]; ms: number } | null>(null);
 
-  /** Autocomplete + 250ms pre-search: direct device Kakao JS SDK first, server fallback. */
+  /** Autocomplete + pre-search: direct device Kakao JS SDK first (display-only, never stored/cached), server fallback. */
   const fetchAdminMergedHits = useCallback(
-    async (q: string, limit: number, signal?: AbortSignal): Promise<OurHit[] | null> => {
+    async (q: string, limit: number, signal?: AbortSignal): Promise<SuggestFetchResult | null> => {
       const trimmed = q.trim();
       const center = expandedMapCenterLatLng() ?? { lat: 37.5665, lng: 126.978 };
       if (isKakaoClientPlacesAvailable() && !shouldSkipClientKakaoFirst(trimmed)) {
         const direct = await searchKakaoClientPlaces(trimmed, {
           lat: center.lat,
           lng: center.lng,
-          size: ADMIN_SEARCH_RESULT_LIMIT,
+          size: Math.max(limit, 8),
           signal,
         });
         if (signal?.aborted) return null;
         if (direct && direct.hits.length > 0) {
           adminPresearchRef.current = { query: trimmed, hits: direct.hits, ms: direct.ms };
-          return direct.hits.slice(0, limit);
+          return { hits: direct.hits.slice(0, limit), path: "client" };
         }
       }
       const data = await fetchAdminKfSearch(trimmed, limit, center, signal);
@@ -13481,7 +13498,7 @@ function HomePageContent() {
       if (data?.hits?.length) {
         adminPresearchRef.current = { query: trimmed, hits: data.hits, ms: Math.round(data.diag.ms ?? 0) };
       }
-      return data?.hits ?? null;
+      return data?.hits ? { hits: data.hits, path: "server" } : null;
     },
     [expandedMapCenterLatLng, fetchAdminKfSearch],
   );
@@ -14404,9 +14421,44 @@ function HomePageContent() {
     };
   }, [mapKey]);
 
-  // Expand: free compact MapLibre WebGL (single context). Collapse: remount compact + apply deferred expanded fallback.
+  // Preload/retry Kakao Maps JS SDK (libraries=services) immediately on Map tab entry
+  // so direct device Kakao autocomplete is ready before the user opens the search box.
+  useEffect(() => {
+    if (activeTab !== "map" || !mapKey) return;
+    if (isKakaoClientPlacesAvailable()) return;
+    if (window.kakao?.maps) {
+      beginKakaoMapsLoad(() => {
+        setIsKakaoMapLoaded(true);
+        setKakaoStatus("ready");
+      });
+      return;
+    }
+    const existing = document.querySelector<HTMLScriptElement>("script[data-pindmap-kakao]");
+    if (existing) return;
+    const script = document.createElement("script");
+    script.setAttribute("data-pindmap-kakao", "1");
+    script.src = `https://dapi.kakao.com/v2/maps/sdk.js?appkey=${mapKey}&autoload=false&libraries=services`;
+    script.async = true;
+    script.onload = () => {
+      script.setAttribute("data-loaded", "1");
+      if (window.kakao?.maps) {
+        beginKakaoMapsLoad(() => {
+          setIsKakaoMapLoaded(true);
+          setKakaoStatus("ready");
+        });
+      }
+    };
+    document.head.appendChild(script);
+  }, [activeTab, mapKey]);
+
+  // Expand: keep single shared MapLibre alive if promoted; otherwise free compact WebGL.
+  // Collapse: demote shared MapLibre back into compact slot (0 destroy, 0 remount).
   useEffect(() => {
     if (mapExpanded) {
+      if (sharedMapLibreAdapterRef.current) {
+        // Same MapLibre instance was promoted into expanded — do NOT destroy it.
+        return;
+      }
       if (isCompactMapLibre(mapRef.current)) {
         try {
           mapRef.current.adapter.destroy();
@@ -14418,6 +14470,51 @@ function HomePageContent() {
         setCompactMapReady(false);
         const el = mapContainerRef.current;
         if (el) el.innerHTML = "";
+      }
+      return;
+    }
+
+    // Demote single shared MapLibre instance back to compact slot (0 destroy, 1 resize).
+    if (sharedMapLibreAdapterRef.current && mapContainerRef.current) {
+      const adapter = sharedMapLibreAdapterRef.current;
+      sharedMapLibreAdapterRef.current = null;
+      try {
+        adapter.reparentTo(mapContainerRef.current, "compact", {
+          onPinClick: (pinId) => {
+            const entry = mainPlaceMarkersByIdRef.current.get(pinId);
+            const lat = entry?.lat ?? savedPlaceCoordsRef.current[pinId]?.lat;
+            const lng = entry?.lng ?? savedPlaceCoordsRef.current[pinId]?.lng;
+            if (lat == null || lng == null) return;
+            runCompactMapLibrePinClick(pinId, lat, lng);
+          },
+          onMapClickEmpty: () => {
+            openMapFullscreen();
+          },
+          isSurfaceVisible: () =>
+            !mapExpandedLiveRef.current &&
+            activeTabRef.current === "map" &&
+            !!mapContainerRef.current &&
+            mapContainerRef.current.offsetParent !== null,
+        });
+      } catch {
+        /* noop */
+      }
+      mapRef.current = createCompactMapLibreShim(adapter);
+      expandedMapRef.current = null;
+      expandedMapLibreKeepAliveRef.current = false;
+      setExpandedMapLibreKeepAlive(false);
+      setExpandedMapRevealReady(false);
+      setExpandedMapClipFrom(null);
+      setCompactMapIsMapLibre(true);
+      setCompactMapReady(true);
+      try {
+        const c = adapter.getCenter();
+        const z = adapter.getZoom();
+        if (c && Number.isFinite(c.lat) && Number.isFinite(c.lng)) {
+          lastCompactCameraRef.current = { lat: c.lat, lng: c.lng, zoom: z, bearing: 0 };
+        }
+      } catch {
+        /* noop */
       }
       return;
     }
@@ -15087,6 +15184,172 @@ function HomePageContent() {
     };
   }, [mapExpanded]);
 
+  // Promote the live compact MapLibre instance directly into the full-screen portal
+  // (single WebGL context, 0 destroy/recreate, 1 synchronous resize before reveal).
+  promoteCompactToExpandedRef.current = (tapT0: number): boolean => {
+    const uid = userIdRef.current || user?.id;
+    const isAdmin = uid === ADMIN_USER_ID;
+    const useExpandedMl = shouldUseExpandedMapLibre(Boolean(isAdmin), uid);
+    if (!useExpandedMl || deferredExpandedForceKakaoRef.current) return false;
+    const compactShim = mapRef.current;
+    const targetEl = mapExpandedRef.current;
+    if (!isCompactMapLibre(compactShim) || !targetEl) return false;
+
+    const adapter = compactShim.adapter as unknown as ExpandedMapSurface;
+    try {
+      const c = adapter.getCenter();
+      const z = typeof adapter.getZoom === "function" ? adapter.getZoom() : Math.max(3, Math.min(20, 20 - adapter.getLevel()));
+      const b = typeof adapter.getBearing === "function" ? adapter.getBearing() : 0;
+      if (c && Number.isFinite(c.lat) && Number.isFinite(c.lng)) {
+        lastCompactCameraRef.current = {
+          lat: c.lat,
+          lng: c.lng,
+          zoom: Number.isFinite(z) ? z : 10,
+          bearing: Number.isFinite(b) ? b : 0,
+        };
+      }
+    } catch {
+      /* noop */
+    }
+
+    // Measure small map rect for the expand clip-path animation BEFORE moving DOM.
+    let initialClip: string | null = null;
+    try {
+      const r = mapContainerRef.current?.getBoundingClientRect();
+      if (r && r.width > 40 && r.height > 40 && window.innerWidth > 0 && window.innerHeight > 0) {
+        const top = Math.max(0, Math.round(r.top));
+        const right = Math.max(0, Math.round(window.innerWidth - r.right));
+        const bottom = Math.max(0, Math.round(window.innerHeight - r.bottom));
+        const left = Math.max(0, Math.round(r.left));
+        initialClip = `inset(${top}px ${right}px ${bottom}px ${left}px round 16px)`;
+      }
+    } catch {
+      /* noop */
+    }
+
+    sharedMapLibreAdapterRef.current = adapter;
+    adapter.reparentTo(targetEl, "expanded", {
+      onPinClick: (pinId) => {
+        const cached = savedPlaceCoordsRef.current[pinId];
+        if (cached) {
+          runExpandedMapLibrePinClick(pinId, cached.lat, cached.lng);
+          return;
+        }
+        const place = savedPlacesRef.current.find((p) => p.id === pinId);
+        if (!place) return;
+        const coords = latLngFromRow(place);
+        if (coords) runExpandedMapLibrePinClick(pinId, coords.lat, coords.lng);
+      },
+      onSearchPinClick: (pinId) => {
+        const place = searchPinPlaceByIdRef.current.get(pinId);
+        if (place) openAdminSearchRowRef.current(place, "maplibre-search-pin");
+      },
+      onDiscoverPinClick: (poiId) => {
+        void openDiscoverPlaceSheetRef.current(String(poiId));
+      },
+      onMapPoiClick: (tap) => {
+        openMapPoiPlaceCardRef.current(tap);
+      },
+      onMapClickEmpty: undefined,
+      isSurfaceVisible: () => mapExpandedLiveRef.current && !!mapExpandedRef.current,
+    });
+
+    expandedMapRef.current = createExpandedMapLibreShim(adapter, targetEl);
+
+    try {
+      const w = window as unknown as {
+        __PINDMAP_EXPANDED_GL__?: Record<string, unknown>;
+      };
+      const prev = w.__PINDMAP_EXPANDED_GL__ as { createCount?: number; destroyCount?: number; fallbackCount?: number } | undefined;
+      w.__PINDMAP_EXPANDED_GL__ = {
+        createCount: prev?.createCount ?? 0,
+        destroyCount: prev?.destroyCount ?? 0,
+        fallbackCount: prev?.fallbackCount ?? 0,
+        reusedInstance: true,
+        liveContextCount: () => liveMapGlContextCount(),
+        alive: () => !!getExpandedMapLibreAdapter(expandedMapRef.current),
+        projectFocusPin: () => {
+          const focus = focusPlaceCoordsRef.current;
+          const gl = getExpandedMapLibreAdapter(expandedMapRef.current);
+          if (!focus || !gl) return null;
+          const p = gl.project(focus.lat, focus.lng);
+          if (!p) return null;
+          return { x: p.x, y: p.y, lat: focus.lat, lng: focus.lng };
+        },
+        getPlaceCardRect: () => {
+          const el =
+            document.querySelector<HTMLElement>('[data-testid="expanded-place-detail-sheet"]') ||
+            document.querySelector<HTMLElement>(".placeDetailSheetEmbedded");
+          if (!el) return null;
+          const r = el.getBoundingClientRect();
+          return { top: r.top, bottom: r.bottom, height: r.height, width: r.width };
+        },
+        findMapPoi: (kinds: Array<"shop" | "sangga" | "tour" | "landmark" | "park" | "station" | "bus">) =>
+          getExpandedMapLibreAdapter(expandedMapRef.current)?.findRenderedMapPoi(kinds) ?? null,
+        setBearing: (deg: number) => getExpandedMapLibreAdapter(expandedMapRef.current)?.setBearing(deg),
+        getBearing: () => getExpandedMapLibreAdapter(expandedMapRef.current)?.getBearing() ?? 0,
+        resetNorth: (durationMs?: number) =>
+          getExpandedMapLibreAdapter(expandedMapRef.current)?.resetNorth(durationMs ?? 300),
+        getCenter: () => getExpandedMapLibreAdapter(expandedMapRef.current)?.getCenter() ?? null,
+        getLevel: () => getExpandedMapLibreAdapter(expandedMapRef.current)?.getLevel() ?? null,
+        getZoom: () => getExpandedMapLibreAdapter(expandedMapRef.current)?.getZoom() ?? 0,
+        fitPoints: (
+          points: Array<{ lat: number; lng: number }>,
+          padding?: { top: number; right: number; bottom: number; left: number },
+          opts?: { minZoom?: number; maxZoom?: number },
+        ) => getExpandedMapLibreAdapter(expandedMapRef.current)?.fitPoints(points, padding, opts),
+        project: (lat: number, lng: number) =>
+          getExpandedMapLibreAdapter(expandedMapRef.current)?.project(lat, lng) ?? null,
+        jumpToZoom: (lat: number, lng: number, zoom: number) =>
+          getExpandedMapLibreAdapter(expandedMapRef.current)?.jumpToZoom(lat, lng, zoom),
+        userMoveTo: (lat: number, lng: number, zoom: number) =>
+          getExpandedMapLibreAdapter(expandedMapRef.current)?.jumpToZoom(lat, lng, zoom, { asUser: true }),
+        searchPinState: () =>
+          getExpandedMapLibreAdapter(expandedMapRef.current)?.searchPinState() ?? null,
+        searchPinPoints: () =>
+          getExpandedMapLibreAdapter(expandedMapRef.current)?.searchPinPoints() ?? [],
+        setSearchPinVariant: (v: SearchPinMockupVariant) =>
+          getExpandedMapLibreAdapter(expandedMapRef.current)?.setSearchPinVariant?.(v),
+        getTransitPathEnds: () =>
+          getExpandedMapLibreAdapter(expandedMapRef.current)?.getTransitPathEnds() ?? [],
+      };
+    } catch {
+      /* noop */
+    }
+
+    expandedMapLibreKeepAliveRef.current = true;
+    setExpandedMapLibreKeepAlive(true);
+    setExpandedMapIsMapLibre(true);
+    setExpandedMapSurfaceReady(true);
+    setExpandedMapPinsTick((n) => n + 1);
+    setExpandedMapClipFrom(initialClip ?? "inset(0px 0px 0px 0px round 0px)");
+    setExpandedMapRevealReady(true);
+    setMapExpanded(true);
+
+    window.requestAnimationFrame(() => {
+      if (initialClip) {
+        setExpandedMapClipFrom("inset(0px 0px 0px 0px round 0px)");
+      }
+      const openMs = Math.max(
+        1,
+        Math.round((typeof performance !== "undefined" ? performance.now() : Date.now()) - tapT0),
+      );
+      trackMapGlTiming("expanded", {
+        from_app_start_ms: msSinceWebviewStart(),
+        js_ms: 0,
+        create_ms: 0,
+        style_ms: 0,
+        idle_ms: openMs,
+        pins_ms: 0,
+        first_visible_ms: openMs,
+        snapshot_used: 0,
+        reused_instance: 1,
+        open_ms: openMs,
+      });
+    });
+    return true;
+  };
+
   useEffect(() => {
     const uid = userIdRef.current;
     const isAdmin =
@@ -15131,6 +15394,10 @@ function HomePageContent() {
     // ── Admin MapLibre fullscreen (entry branch only; Kakao body untouched below) ──
     // Skip if a deferred fallback already decided Kakao for the next open.
     if (useExpandedMl && !deferredExpandedForceKakaoRef.current) {
+      // Single-instance promotion already reparented & resized the live compact MapLibre map.
+      if (sharedMapLibreAdapterRef.current && isExpandedMapLibre(expandedMapRef.current)) {
+        return undefined;
+      }
       // Reuse existing hidden admin MapLibre instance on reopen (instant open, 0 layout shift).
       if (expandedMapLibreKeepAliveRef.current && isExpandedMapLibre(expandedMapRef.current)) {
         if (!mapExpanded) return undefined;
@@ -15349,6 +15616,7 @@ function HomePageContent() {
                   project?: (lat: number, lng: number) => { x: number; y: number } | null;
                   searchPinState?: () => { search: number; focus: string | null; dimmed: boolean; onTop: boolean } | null;
                   searchPinPoints?: () => Array<{ id: string; x: number; y: number }>;
+                  setSearchPinVariant?: (v: SearchPinMockupVariant) => void;
                   getTransitPathEnds?: () => Array<{
                     kind: string;
                     start: { lat: number; lng: number };
@@ -15451,6 +15719,8 @@ function HomePageContent() {
                   getExpandedMapLibreAdapter(expandedMapRef.current)?.searchPinState() ?? null,
                 searchPinPoints: () =>
                   getExpandedMapLibreAdapter(expandedMapRef.current)?.searchPinPoints() ?? [],
+                setSearchPinVariant: (v: SearchPinMockupVariant) =>
+                  getExpandedMapLibreAdapter(expandedMapRef.current)?.setSearchPinVariant?.(v),
                 getTransitPathEnds: () =>
                   getExpandedMapLibreAdapter(expandedMapRef.current)?.getTransitPathEnds() ?? [],
               };
@@ -15922,40 +16192,15 @@ function HomePageContent() {
     user?.id,
   ]);
 
-  // Idle prewarm for admin expanded MapLibre: mount hidden at full-screen size
-  // (no display:none) so first open has 0 canvas resize & 0 camera jump.
+  // Single-instance admin MapLibre expands the already-rendered compact instance
+  // directly into the full-screen portal, so dual-instance idle prewarm is no longer needed.
   useEffect(() => {
-    if (expandedMapPrewarmRequested || expandedMapLibreKeepAlive || mapExpanded) return;
-    if (activeTab !== "map") return;
-    if (deferredExpandedForceKakaoRef.current) return;
-    const uid = userIdRef.current || user?.id;
-    const useExpandedMl = shouldUseExpandedMapLibre(
-      uid === ADMIN_USER_ID,
-      uid,
-    );
-    if (!useExpandedMl) return;
-    // Let the visible compact MapLibre finish painting first before prewarming hidden expanded map.
-    if (shouldUseCompactMapLibre(uid === ADMIN_USER_ID, uid) && !compactMapReady) return;
-    let cancelled = false;
-    const trigger = () => {
-      if (!cancelled) setExpandedMapPrewarmRequested(true);
-    };
-    const w = window as unknown as {
-      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
-      cancelIdleCallback?: (id: number) => void;
-    };
-    if (typeof w.requestIdleCallback === "function") {
-      const id = w.requestIdleCallback(trigger, { timeout: 1200 });
-      return () => {
-        cancelled = true;
-        w.cancelIdleCallback?.(id);
-      };
-    }
-    const tid = window.setTimeout(trigger, 600);
-    return () => {
-      cancelled = true;
-      window.clearTimeout(tid);
-    };
+    void expandedMapPrewarmRequested;
+    void expandedMapLibreKeepAlive;
+    void compactMapReady;
+    void activeTab;
+    void user?.id;
+    void mapExpanded;
   }, [activeTab, user?.id, mapExpanded, expandedMapPrewarmRequested, expandedMapLibreKeepAlive, compactMapReady]);
 
   useEffect(() => {
@@ -20043,7 +20288,9 @@ function HomePageContent() {
                 });
                 const keepHiddenAdminMl =
                   !showWebExpandedPortal &&
-                  (expandedMapLibreKeepAlive || expandedMapPrewarmRequested) &&
+                  (expandedMapLibreKeepAlive ||
+                    expandedMapPrewarmRequested ||
+                    (activeTab === "map" && adminExpandedMlPortal)) &&
                   !deferredExpandedForceKakaoRef.current &&
                   typeof document !== "undefined";
                 if (!showWebExpandedPortal && !keepHiddenAdminMl) return null;
@@ -20317,9 +20564,31 @@ function HomePageContent() {
                                   placeholder="장소 검색"
                                   value={searchQuery}
                                   data-testid="expanded-maplibre-search-input"
-                                  onChange={(e) => setSearchQuery(e.target.value)}
+                                  onChange={(e) => {
+                                    adminSearchInputAtRef.current =
+                                      typeof performance !== "undefined" ? performance.now() : Date.now();
+                                    setSearchQuery(e.target.value);
+                                  }}
+                                  onCompositionStart={() => setAdminSearchComposing(true)}
+                                  onCompositionUpdate={(e) => {
+                                    setAdminSearchComposing(true);
+                                    adminSearchInputAtRef.current =
+                                      typeof performance !== "undefined" ? performance.now() : Date.now();
+                                    const liveVal = (e.target as HTMLInputElement).value;
+                                    if (typeof liveVal === "string") setSearchQuery(liveVal);
+                                  }}
+                                  onCompositionEnd={(e) => {
+                                    setAdminSearchComposing(false);
+                                    adminSearchInputAtRef.current =
+                                      typeof performance !== "undefined" ? performance.now() : Date.now();
+                                    const finalVal = (e.target as HTMLInputElement).value;
+                                    if (typeof finalVal === "string") setSearchQuery(finalVal);
+                                  }}
                                   onFocus={() => setAdminSearchFocused(true)}
-                                  onBlur={() => setAdminSearchFocused(false)}
+                                  onBlur={() => {
+                                    setAdminSearchComposing(false);
+                                    setAdminSearchFocused(false);
+                                  }}
                                   onKeyDown={(e) => {
                                     if (e.key === "Enter") {
                                       e.preventDefault();
@@ -20351,7 +20620,9 @@ function HomePageContent() {
                               </div>
                               <AdminMapSearchSuggest
                                 query={searchQuery}
-                                active={adminSearchFocused && !isMapSearchSheetOpen}
+                                active={adminSearchFocused && (!isMapSearchSheetOpen || searchQuery.trim().length < 2)}
+                                composing={adminSearchComposing}
+                                inputAtMs={adminSearchInputAtRef.current}
                                 recent={adminRecentSearches}
                                 fetchHits={fetchAdminMergedHits}
                                 onPickHit={(hit, q) => {
