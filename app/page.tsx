@@ -14193,8 +14193,10 @@ function HomePageContent() {
           setMapSearchResults(ranked);
           setMapSearchLabel(trimmed);
           setIsMapSearchSheetOpen(true);
-          // Warm z14 tiles for top hits (HTTP cache only; no extra Kakao search calls)
-          prefetchTilesForSearchResults(ranked, 3);
+          // MapLibre only — Kakao users must not warm self-tiles / OFM via search.
+          if (isExpandedMapLibre(expandedMapRef.current)) {
+            prefetchTilesForSearchResults(ranked, 3);
+          }
           fitExpandedMapToKeywordResults(ranked);
           setSearchQuery("");
         };
@@ -14238,7 +14240,9 @@ function HomePageContent() {
             setMapSearchResults([placeObj]);
             setMapSearchLabel(trimmed);
             setIsMapSearchSheetOpen(true);
-            prefetchTilesForSearchResults([placeObj], 1);
+            if (isExpandedMapLibre(expandedMapRef.current)) {
+              prefetchTilesForSearchResults([placeObj], 1);
+            }
             {
               const glAddr = getExpandedMapLibreAdapter(expandedMapRef.current);
               if (glAddr && Number.isFinite(addrLat) && Number.isFinite(addrLng)) {
@@ -14313,7 +14317,9 @@ function HomePageContent() {
           });
           setMapSearchResults(places);
           setIsMapSearchSheetOpen(true);
-          prefetchTilesForSearchResults(places, 3);
+          if (isExpandedMapLibre(expandedMapRef.current)) {
+            prefetchTilesForSearchResults(places, 3);
+          }
           const fitCenterLat = center.lat;
           const fitCenterLng = center.lng;
           const mapNow = expandedMapRef.current;
@@ -21160,10 +21166,12 @@ function HomePageContent() {
                             } else {
                               openExpandedSearchPlaceCard(place, "sheet-list-tap");
                             }
-                            const py = parseFloat(String(place.y ?? ""));
-                            const px = parseFloat(String(place.x ?? ""));
-                            if (Number.isFinite(py) && Number.isFinite(px)) {
-                              void prefetchZ14Around(py, px);
+                            if (isExpandedMapLibre(expandedMapRef.current)) {
+                              const py = parseFloat(String(place.y ?? ""));
+                              const px = parseFloat(String(place.x ?? ""));
+                              if (Number.isFinite(py) && Number.isFinite(px)) {
+                                void prefetchZ14Around(py, px);
+                              }
                             }
                           }}
                           onClose={() => setIsMapSearchSheetOpen(false)}

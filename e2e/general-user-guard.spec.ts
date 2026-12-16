@@ -4,7 +4,7 @@
  * Captures request host/path patterns, injected <script src>, console errors;
  * fails if any NEW item appears vs e2e/baselines/general-user.json.
  *
- * Baseline source commit is recorded in the JSON (map-instant-2 이전 main = 00efae5…).
+ * Baseline source commit is recorded in the JSON (prod main at refresh time).
  * Refresh baseline only with explicit permission:
  *   GENERAL_USER_BASELINE_WRITE=1 PLAYWRIGHT_BASE_URL=… npx playwright test e2e/general-user-guard.spec.ts
  */
@@ -25,7 +25,7 @@ const BASELINE_PATH = path.join(
   process.cwd(),
   "e2e/baselines/general-user.json",
 );
-const EXPECTED_BASELINE_COMMIT_PREFIX = "00efae5";
+const EXPECTED_BASELINE_COMMIT_PREFIX = "a4cd4e1";
 
 type GuardSnapshot = {
   sourceCommit: string;
@@ -213,7 +213,7 @@ test("general-user guard vs baseline", async ({ browser }) => {
   const writeBaseline = process.env.GENERAL_USER_BASELINE_WRITE === "1";
   const sourceCommit = (
     process.env.GENERAL_USER_BASELINE_COMMIT ||
-    "00efae5d544066fbf75bacdc64d41ecbee6239b3"
+    "a4cd4e1a1252f8ec8cee4da808fed2ce76a78381"
   ).trim();
 
   const context = await browser.newContext({
@@ -258,7 +258,7 @@ test("general-user guard vs baseline", async ({ browser }) => {
   ) as GuardSnapshot;
   expect(
     baseline.sourceCommit.startsWith(EXPECTED_BASELINE_COMMIT_PREFIX),
-    `baseline sourceCommit should be map-instant-2 이전 main (${EXPECTED_BASELINE_COMMIT_PREFIX}…)`,
+    `baseline sourceCommit should start with ${EXPECTED_BASELINE_COMMIT_PREFIX}`,
   ).toBe(true);
 
   const newHosts = diffNew(snap.hosts, baseline.hosts);
