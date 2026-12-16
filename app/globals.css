@@ -2815,6 +2815,10 @@ select:focus-visible {
   cursor: pointer;
   font-family: inherit;
 }
+.mapSearchResultsSheetItem.is-highlighted {
+  background: #fff5f5;
+  box-shadow: inset 3px 0 0 #e53935;
+}
 
 .mapSearchResultsSheetItemMain {
   flex: 1;
@@ -8264,7 +8268,13 @@ select:focus-visible {
   min-height: 44px;
   max-height: 44px;
   border-radius: 22px;
-  background: rgba(255, 255, 255, 0.95);
+  /* Fully opaque so basemap glyphs never show through the pill */
+  background: #ffffff;
+  background-color: #ffffff;
+  opacity: 1;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  isolation: isolate;
   box-shadow: 0 2px 4px rgba(0, 0, 0, 0.15);
   display: flex;
   align-items: center;
