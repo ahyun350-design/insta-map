@@ -14453,9 +14453,11 @@ function HomePageContent() {
     };
   }, [mapKey]);
 
-  // Preload/retry Kakao Maps JS SDK (libraries=services) immediately on Map tab entry
-  // so direct device Kakao autocomplete is ready before the user opens the search box.
+  // Admin-only: preload/retry Kakao Maps JS SDK (libraries=services) on Map tab entry
+  // so direct device Kakao autocomplete is ready before the admin opens the search box.
+  // General users keep the original [mapKey] SDK load effect only (map-instant-2 이전과 동일).
   useEffect(() => {
+    if (userIdRef.current !== ADMIN_USER_ID && user?.id !== ADMIN_USER_ID) return;
     if (activeTab !== "map" || !mapKey) return;
     if (isKakaoClientPlacesAvailable()) return;
     if (window.kakao?.maps) {
@@ -14481,7 +14483,7 @@ function HomePageContent() {
       }
     };
     document.head.appendChild(script);
-  }, [activeTab, mapKey]);
+  }, [activeTab, mapKey, user?.id]);
 
   // Expand: keep single shared MapLibre alive if promoted; otherwise free compact WebGL.
   // Collapse: demote shared MapLibre back into compact slot (0 destroy, 0 remount).
