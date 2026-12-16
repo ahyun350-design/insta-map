@@ -5551,6 +5551,26 @@ function HomePageContent() {
     void import("maplibre-gl").catch(() => {});
   }, [user, adminCompactMapLibre, adminExpandedMapLibre, adminSelfTiles]);
 
+  /** Admin-only: NCP tile host hints when entering the map tab (not in root layout). */
+  useEffect(() => {
+    if (!user || user.id !== ADMIN_USER_ID) return;
+    if (activeTab !== "map") return;
+    if (typeof document === "undefined") return;
+    const href = "https://kr.object.ncloudstorage.com";
+    const ensure = (rel: "preconnect" | "dns-prefetch", withCors: boolean) => {
+      const sel = `link[data-pindmap-admin-ncp="1"][rel="${rel}"][href="${href}"]`;
+      if (document.querySelector(sel)) return;
+      const link = document.createElement("link");
+      link.rel = rel;
+      link.href = href;
+      link.setAttribute("data-pindmap-admin-ncp", "1");
+      if (withCors) link.crossOrigin = "anonymous";
+      document.head.appendChild(link);
+    };
+    ensure("preconnect", true);
+    ensure("dns-prefetch", false);
+  }, [user, activeTab]);
+
   /** Map-surface entry clock for MapLibre first_visible_ms (not app start). */
   useEffect(() => {
     if (activeTab !== "map") return;
@@ -14066,13 +14086,14 @@ function HomePageContent() {
         devLog("[PindMap:search] search blocked - reason: empty_query");
         return;
       }
-      try {
-        expandedMapSearchInputRef.current?.blur();
-      } catch {
-        /* noop */
-      }
       // Admin expanded MapLibre only (rollout 0 → never for general users): our data first.
       if (isExpandedMapLibre(expandedMapRef.current)) {
+        // Keyboard blur stays admin-only — general Kakao search path unchanged vs pre-map-instant-2.
+        try {
+          expandedMapSearchInputRef.current?.blur();
+        } catch {
+          /* noop */
+        }
         void runAdminMergedSearch(trimmed, opts);
         return;
       }

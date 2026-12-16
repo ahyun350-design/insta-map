@@ -1,0 +1,35 @@
+{
+  "sourceCommit": "00efae5d544066fbf75bacdc64d41ecbee6239b3",
+  "hosts": [
+    "app",
+    "hjukbmntyhqlrmvlfwvp.supabase.co"
+  ],
+  "pathPatterns": [
+    "app:/",
+    "app:/_next/static/chunks/:asset",
+    "app:/api/extract/pending-review",
+    "app:/forgot-password",
+    "app:/login",
+    "app:/onboarding",
+    "app:/signup",
+    "app:/whats-new/v1/:asset",
+    "https://hjukbmntyhqlrmvlfwvp.supabase.co/auth/v1/token",
+    "https://hjukbmntyhqlrmvlfwvp.supabase.co/rest/v1/app_config",
+    "https://hjukbmntyhqlrmvlfwvp.supabase.co/rest/v1/chat_rooms",
+    "https://hjukbmntyhqlrmvlfwvp.supabase.co/rest/v1/feed_posts",
+    "https://hjukbmntyhqlrmvlfwvp.supabase.co/rest/v1/follows",
+    "https://hjukbmntyhqlrmvlfwvp.supabase.co/rest/v1/likes",
+    "https://hjukbmntyhqlrmvlfwvp.supabase.co/rest/v1/notifications",
+    "https://hjukbmntyhqlrmvlfwvp.supabase.co/rest/v1/places",
+    "https://hjukbmntyhqlrmvlfwvp.supabase.co/rest/v1/rpc/place_representative_list_colors",
+    "https://hjukbmntyhqlrmvlfwvp.supabase.co/rest/v1/user_events",
+    "https://hjukbmntyhqlrmvlfwvp.supabase.co/rest/v1/users",
+    "https://hjukbmntyhqlrmvlfwvp.supabase.co/storage/v1/object/public/post-images/:asset"
+  ],
+  "scripts": [
+    "app:/_next/static/:chunk"
+  ],
+  "consoleErrors": [
+    "Cannot read properties of undefined (reading 'maps')"
+  ]
+}
