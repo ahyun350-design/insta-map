@@ -44,3 +44,16 @@ describe("summarizeTargets / filterTargetsForSendMode", () => {
     assert.equal(filterTargetsForSendMode(targets, "full").length, 3);
   });
 });
+
+describe("admin/E2E exclusion contract", () => {
+  it("full mode without admin id sends only non-admin; admin_only needs admin in list", () => {
+    // loadWeeklyNudgeTargets skips ADMIN_USER_ID (+ E2E); admin_only uses ensureAdminTarget.
+    const withoutAdmin = [
+      t({ userId: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", variant: "a" }),
+      t({ userId: "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", variant: "b" }),
+    ];
+    assert.equal(filterTargetsForSendMode(withoutAdmin, "full").length, 2);
+    assert.equal(filterTargetsForSendMode(withoutAdmin, "admin_only").length, 0);
+    assert.ok(ADMIN_USER_ID.length > 0);
+  });
+});

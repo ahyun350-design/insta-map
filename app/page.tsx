@@ -186,6 +186,15 @@ type AdminStatusPayload = {
   };
   /** Anonymous user KF Kakao REST calls today (UTC). */
   userSearchKfKakaoCallsToday?: number;
+  /** Last weekly_nudge round: A/B send + 48h app_open revisit. */
+  weeklyNudge?: {
+    lastRoundAt: string | null;
+    sent: number;
+    sentA: number;
+    sentB: number;
+    revisit48hA: number;
+    revisit48hB: number;
+  };
 };
 
 function formatAdminHoursAgo(iso: string | null): string {
@@ -205,6 +214,10 @@ import {
 import { useInAppNotifications } from "@/lib/useInAppNotifications";
 import { resolveUnauthenticatedPath } from "@/lib/onboarding";
 import { track } from "@/lib/track";
+import {
+  consumePushOpenCampaign,
+  readCampaignFromSearch,
+} from "@/lib/pushOpenCampaign";
 import { cleanInstagramUrl, findInstagramPostUrlInText } from "@/lib/instagramUrl";
 import { maybeRunAdminCleanup, readAdminLastCleanupAt } from "@/lib/adminCleanup";
 import FeedSkeleton from "@/components/FeedSkeleton";
@@ -5517,14 +5530,21 @@ function HomePageContent() {
       return;
     }
     if (!bootstrapCacheResolved) return;
+    const resolveOpenMeta = () => {
+      const campaign =
+        (typeof window !== "undefined"
+          ? readCampaignFromSearch(window.location.search)
+          : null) || consumePushOpenCampaign();
+      return campaign ? { campaign } : undefined;
+    };
     if (bootstrapCacheHit) {
       void hideNativeSplash();
-      track("app_open");
+      track("app_open", resolveOpenMeta());
       return;
     }
     if (loading) return;
     void hideNativeSplash();
-    track("app_open");
+    track("app_open", resolveOpenMeta());
   }, [sessionChecked, userLoading, user, loading, bootstrapCacheResolved, bootstrapCacheHit]);
 
   /** Admin MapLibre: warm style/glyphs/sprite + local z14 tiles (HTTP cache only). */
@@ -22046,6 +22066,15 @@ function HomePageContent() {
                                   {row(
                                     "이벤트 로그",
                                     `${adminStatus.userEventsEstimated ? "약 " : ""}${adminStatus.userEventsTotal.toLocaleString("ko-KR")}건`,
+                                    false,
+                                  )}
+                                  {row(
+                                    "주간 알림 재방문(48h·A/B)",
+                                    (() => {
+                                      const w = adminStatus.weeklyNudge;
+                                      if (!w || !w.lastRoundAt) return "회차 없음";
+                                      return `A ${w.revisit48hA}/${w.sentA} · B ${w.revisit48hB}/${w.sentB} (발송 ${w.sent})`;
+                                    })(),
                                     false,
                                   )}
                                   {row(

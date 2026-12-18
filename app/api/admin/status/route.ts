@@ -32,6 +32,11 @@ import {
 } from "./_searchKfMetrics";
 import { readUserSearchKfKakaoDay } from "@/lib/userSearchKfKakaoDay";
 import { filterOutAdminStatusExcludedUsers } from "@/lib/adminStatusExcludeUsers";
+import {
+  computeWeeklyNudgeRevisitMetrics,
+  emptyWeeklyNudgeMetrics,
+  type WeeklyNudgeStatusMetrics,
+} from "./_weeklyNudgeMetrics";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -78,6 +83,8 @@ type AdminStatusBody = {
   searchKf?: SearchKfStatusMetrics;
   /** Anonymous user KF Kakao REST calls today (UTC day; no user/query). */
   userSearchKfKakaoCallsToday?: number;
+  /** Last weekly_nudge round A/B send + 48h revisit. */
+  weeklyNudge?: WeeklyNudgeStatusMetrics;
   timings?: Record<string, number>;
   cached?: boolean;
 };
@@ -225,6 +232,71 @@ async function loadSearchKfMetrics(
   } catch (e) {
     console.error("[admin/status] searchKf metrics", e);
     return emptySearchKfMetrics();
+  }
+}
+
+async function loadWeeklyNudgeMetrics(
+  admin: ReturnType<typeof getSupabaseAdmin>,
+): Promise<WeeklyNudgeStatusMetrics> {
+  const since30d = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
+  try {
+    const { data: notifs } = await admin
+      .from("notifications")
+      .select("user_id,created_at,target_id")
+      .eq("type", "weekly_nudge")
+      .gte("created_at", since30d)
+      .order("created_at", { ascending: false })
+      .limit(2000);
+    const filteredNotifs = filterOutAdminStatusExcludedUsers(
+      (notifs ?? []) as Array<{
+        user_id?: string | null;
+        created_at: string;
+        target_id: string | null;
+        meta?: unknown;
+      }>,
+    ).filter((n) => n.user_id !== ADMIN_USER_ID && typeof n.user_id === "string");
+
+    if (filteredNotifs.length === 0) return emptyWeeklyNudgeMetrics();
+
+    const newest = filteredNotifs[0]?.created_at;
+    const openSince = newest
+      ? new Date(Date.parse(newest) - 2 * 60 * 60 * 1000).toISOString()
+      : since30d;
+    const openUntil = newest
+      ? new Date(Date.parse(newest) + 48 * 60 * 60 * 1000).toISOString()
+      : new Date().toISOString();
+
+    const { data: opens } = await admin
+      .from("user_events")
+      .select("user_id,created_at")
+      .eq("event", "app_open")
+      .gte("created_at", openSince)
+      .lte("created_at", openUntil)
+      .order("created_at", { ascending: false })
+      .limit(5000);
+
+    const filteredOpens = filterOutAdminStatusExcludedUsers(
+      (opens ?? []) as Array<{
+        user_id?: string | null;
+        created_at: string;
+        meta?: unknown;
+      }>,
+    ).filter((o) => o.user_id !== ADMIN_USER_ID && typeof o.user_id === "string");
+
+    return computeWeeklyNudgeRevisitMetrics(
+      filteredNotifs.map((n) => ({
+        user_id: String(n.user_id),
+        created_at: n.created_at,
+        target_id: n.target_id,
+      })),
+      filteredOpens.map((o) => ({
+        user_id: String(o.user_id),
+        created_at: o.created_at,
+      })),
+    );
+  } catch (e) {
+    console.error("[admin/status] weeklyNudge metrics", e);
+    return emptyWeeklyNudgeMetrics();
   }
 }
 
@@ -434,6 +506,9 @@ export async function GET(req: Request) {
     const tSearchKf = Date.now();
     const searchKf = await loadSearchKfMetrics(admin);
     timings.search_kf_ms = Date.now() - tSearchKf;
+    const tWeeklyNudge = Date.now();
+    const weeklyNudge = await loadWeeklyNudgeMetrics(admin);
+    timings.weekly_nudge_ms = Date.now() - tWeeklyNudge;
     let userSearchKfKakaoCallsToday = 0;
     try {
       userSearchKfKakaoCallsToday = (await readUserSearchKfKakaoDay()).calls;
@@ -450,6 +525,7 @@ export async function GET(req: Request) {
       shareSaveUsers7d,
       shareExtAuthFail7dByReason: shareExtAuth.byReason,
       shareExtAuthFail7dSummary: shareExtAuth.summary,
+      weeklyNudge,
     };
     cache = { at: Date.now(), body: withWarn };
     timings.total_ms = Date.now() - t0;

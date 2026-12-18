@@ -1,4 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { isAdminStatusExcludedUserId } from "@/lib/adminStatusExcludeUsers";
 import {
   ADMIN_USER_ID,
   WEEKLY_NUDGE_TYPE,
@@ -111,6 +112,11 @@ export async function loadWeeklyNudgeTargets(
 
   const out: NudgeTarget[] = [];
   for (const u of withToken) {
+    // Full send never targets admin or Playwright E2E accounts.
+    // admin_only mode re-adds admin via ensureAdminTarget in the route.
+    if (u.id === ADMIN_USER_ID) continue;
+    if (isAdminStatusExcludedUserId(u.id)) continue;
+
     const candidate: WeeklyNudgeCandidate = {
       userId: u.id,
       fcmTokenPresent: true,
