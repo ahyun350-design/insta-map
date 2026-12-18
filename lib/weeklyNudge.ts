@@ -2,10 +2,29 @@ import { createHash } from "node:crypto";
 
 export const WEEKLY_NUDGE_TYPE = "weekly_nudge" as const;
 export const WEEKLY_NUDGE_CONFIG_KEY = "weekly_nudge_enabled";
+export const WEEKLY_NUDGE_HOLDOUT_EVENT = "weekly_nudge_holdout" as const;
 export const ADMIN_USER_ID = "63772749-e01b-4396-a41c-c17a4d3acfe6";
+
+/** Holdout share of eligible users (stable hash). */
+export const WEEKLY_NUDGE_HOLDOUT_PERCENT = 10;
 
 export type WeeklyNudgeVariant = "a" | "b";
 export type WeeklyNudgeCampaign = "weekly_a" | "weekly_b";
+
+export type WeeklyNudgeSkipReason =
+  | "quiet_hours"
+  | "outside_send_window"
+  | "already_sent_this_week";
+
+export type WeeklyNudgeSendGate =
+  | { ok: true }
+  | { ok: false; reason: WeeklyNudgeSkipReason };
+
+const MS_DAY = 24 * 60 * 60 * 1000;
+const KST_OFFSET_MS = 9 * 60 * 60 * 1000;
+/** Thursday 18:30–20:30 KST inclusive (minutes from midnight). */
+const SEND_WINDOW_START_MIN = 18 * 60 + 30;
+const SEND_WINDOW_END_MIN = 20 * 60 + 30;
 
 export type WeeklyNudgeCandidate = {
   userId: string;
@@ -22,13 +41,100 @@ export type WeeklyNudgeSendMode =
   | { mode: "full" }
   | { mode: "blocked_disabled" };
 
-const MS_DAY = 24 * 60 * 60 * 1000;
+/** KST calendar parts from a UTC/epoch instant. */
+export function kstParts(nowMs: number = Date.now()): {
+  year: number;
+  month: number;
+  day: number;
+  /** 0=Sun … 4=Thu … 6=Sat */
+  weekday: number;
+  hour: number;
+  minute: number;
+  minutesFromMidnight: number;
+} {
+  const k = new Date(nowMs + KST_OFFSET_MS);
+  return {
+    year: k.getUTCFullYear(),
+    month: k.getUTCMonth() + 1,
+    day: k.getUTCDate(),
+    weekday: k.getUTCDay(),
+    hour: k.getUTCHours(),
+    minute: k.getUTCMinutes(),
+    minutesFromMidnight: k.getUTCHours() * 60 + k.getUTCMinutes(),
+  };
+}
+
+/** 21:00–08:00 KST — never send (any mode with real inserts). */
+export function isWeeklyNudgeQuietHours(nowMs: number = Date.now()): boolean {
+  const { hour } = kstParts(nowMs);
+  return hour >= 21 || hour < 8;
+}
+
+/** Thursday 18:30–20:30 KST inclusive. */
+export function isWeeklyNudgeSendWindow(nowMs: number = Date.now()): boolean {
+  const p = kstParts(nowMs);
+  if (p.weekday !== 4) return false;
+  return (
+    p.minutesFromMidnight >= SEND_WINDOW_START_MIN &&
+    p.minutesFromMidnight <= SEND_WINDOW_END_MIN
+  );
+}
+
+/**
+ * Full send: Thu window only + never quiet hours.
+ * admin_only: quiet hours still blocked; window not required (manual test).
+ */
+export function evaluateWeeklyNudgeSendGate(input: {
+  nowMs?: number;
+  mode: "full" | "admin_only";
+  alreadySentThisWeek: boolean;
+}): WeeklyNudgeSendGate {
+  const nowMs = input.nowMs ?? Date.now();
+  if (isWeeklyNudgeQuietHours(nowMs)) {
+    return { ok: false, reason: "quiet_hours" };
+  }
+  if (input.mode === "full" && input.alreadySentThisWeek) {
+    return { ok: false, reason: "already_sent_this_week" };
+  }
+  if (input.mode === "full" && !isWeeklyNudgeSendWindow(nowMs)) {
+    return { ok: false, reason: "outside_send_window" };
+  }
+  return { ok: true };
+}
+
+/**
+ * Start of this week's Thursday 00:00 KST (ISO UTC).
+ * If before Thursday KST, uses previous Thursday.
+ */
+export function startOfNudgeWeekKstIso(nowMs: number = Date.now()): string {
+  const k = new Date(nowMs + KST_OFFSET_MS);
+  const daysSinceThu = (k.getUTCDay() - 4 + 7) % 7;
+  const thuMidnightAsUtcFields = Date.UTC(
+    k.getUTCFullYear(),
+    k.getUTCMonth(),
+    k.getUTCDate() - daysSinceThu,
+    0,
+    0,
+    0,
+    0,
+  );
+  return new Date(thuMidnightAsUtcFields - KST_OFFSET_MS).toISOString();
+}
 
 /** Stable A/B from user_id hash (A = even nibble, B = odd). */
 export function assignWeeklyNudgeVariant(userId: string): WeeklyNudgeVariant {
   const hex = createHash("sha256").update(`weekly_nudge:v1:${userId}`).digest("hex");
   const n = parseInt(hex.slice(0, 8), 16);
   return n % 2 === 0 ? "a" : "b";
+}
+
+/** Fixed 10% holdout (orthogonal salt from A/B). */
+export function isWeeklyNudgeHoldout(userId: string): boolean {
+  const hex = createHash("sha256")
+    .update(`weekly_nudge:holdout:v1:${userId}`)
+    .digest("hex");
+  const n = parseInt(hex.slice(0, 8), 16);
+  return n % 100 < WEEKLY_NUDGE_HOLDOUT_PERCENT;
 }
 
 export function campaignForVariant(v: WeeklyNudgeVariant): WeeklyNudgeCampaign {

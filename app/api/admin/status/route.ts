@@ -256,9 +256,28 @@ async function loadWeeklyNudgeMetrics(
       }>,
     ).filter((n) => n.user_id !== ADMIN_USER_ID && typeof n.user_id === "string");
 
-    if (filteredNotifs.length === 0) return emptyWeeklyNudgeMetrics();
+    const { data: holdoutRecent } = await admin
+      .from("user_events")
+      .select("user_id,created_at")
+      .eq("event", "weekly_nudge_holdout")
+      .gte("created_at", since30d)
+      .order("created_at", { ascending: false })
+      .limit(2000);
 
-    const newest = filteredNotifs[0]?.created_at;
+    const holdoutPreview = filterOutAdminStatusExcludedUsers(
+      (holdoutRecent ?? []) as Array<{
+        user_id?: string | null;
+        created_at: string;
+        meta?: unknown;
+      }>,
+    ).filter((o) => o.user_id !== ADMIN_USER_ID && typeof o.user_id === "string");
+
+    if (filteredNotifs.length === 0 && holdoutPreview.length === 0) {
+      return emptyWeeklyNudgeMetrics();
+    }
+
+    const newest =
+      filteredNotifs[0]?.created_at ?? holdoutPreview[0]?.created_at ?? null;
     const openSince = newest
       ? new Date(Date.parse(newest) - 2 * 60 * 60 * 1000).toISOString()
       : since30d;
@@ -275,8 +294,25 @@ async function loadWeeklyNudgeMetrics(
       .order("created_at", { ascending: false })
       .limit(5000);
 
+    const holdoutRows = holdoutPreview.filter((h) => {
+      const t = Date.parse(h.created_at);
+      return (
+        Number.isFinite(t) &&
+        t >= Date.parse(openSince) &&
+        t <= Date.parse(openUntil)
+      );
+    });
+
     const filteredOpens = filterOutAdminStatusExcludedUsers(
       (opens ?? []) as Array<{
+        user_id?: string | null;
+        created_at: string;
+        meta?: unknown;
+      }>,
+    ).filter((o) => o.user_id !== ADMIN_USER_ID && typeof o.user_id === "string");
+
+    const filteredHoldouts = filterOutAdminStatusExcludedUsers(
+      (holdoutRows ?? []) as Array<{
         user_id?: string | null;
         created_at: string;
         meta?: unknown;
@@ -290,6 +326,10 @@ async function loadWeeklyNudgeMetrics(
         target_id: n.target_id,
       })),
       filteredOpens.map((o) => ({
+        user_id: String(o.user_id),
+        created_at: o.created_at,
+      })),
+      filteredHoldouts.map((o) => ({
         user_id: String(o.user_id),
         created_at: o.created_at,
       })),

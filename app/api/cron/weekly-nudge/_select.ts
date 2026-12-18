@@ -8,6 +8,7 @@ import {
   campaignForVariant,
   encodeWeeklyNudgeTargetText,
   isEligibleWeeklyNudge,
+  isWeeklyNudgeHoldout,
   type WeeklyNudgeCandidate,
   type WeeklyNudgeVariant,
 } from "@/lib/weeklyNudge";
@@ -23,16 +24,23 @@ export type NudgeTarget = {
   placeName: string | null;
 };
 
+export type WeeklyNudgeSelection = {
+  /** Eligible non-holdout targets to send (A/B). */
+  targets: NudgeTarget[];
+  /** Eligible holdout user ids (no send). */
+  holdoutUserIds: string[];
+};
+
 type UserRow = { id: string; fcm_token: string | null };
 
 /**
  * Load candidates with places ≥1 and fcm_token, attach last app_open / weekly_nudge.
- * Pure selection for dry-run + send.
+ * Splits 10% holdout (hash) from sendable A/B targets.
  */
 export async function loadWeeklyNudgeTargets(
   admin: SupabaseClient,
   nowMs: number = Date.now(),
-): Promise<NudgeTarget[]> {
+): Promise<WeeklyNudgeSelection> {
   const { data: users, error: usersErr } = await admin
     .from("users")
     .select("id,fcm_token")
@@ -42,13 +50,12 @@ export async function loadWeeklyNudgeTargets(
   const withToken = ((users || []) as UserRow[]).filter(
     (u) => typeof u.fcm_token === "string" && u.fcm_token.trim().length > 0,
   );
-  if (withToken.length === 0) return [];
+  if (withToken.length === 0) return { targets: [], holdoutUserIds: [] };
 
   const ids = withToken.map((u) => u.id);
   const placeCount = new Map<string, number>();
   const latestName = new Map<string, string>();
 
-  // Chunk place aggregates
   const chunk = 200;
   for (let i = 0; i < ids.length; i += chunk) {
     const slice = ids.slice(i, i + chunk);
@@ -91,7 +98,6 @@ export async function loadWeeklyNudgeTargets(
     }
   }
 
-  // Recent weekly_nudge notifications
   for (let i = 0; i < ids.length; i += chunk) {
     const slice = ids.slice(i, i + chunk);
     const { data: nudges, error } = await admin
@@ -110,10 +116,10 @@ export async function loadWeeklyNudgeTargets(
     }
   }
 
-  const out: NudgeTarget[] = [];
+  const targets: NudgeTarget[] = [];
+  const holdoutUserIds: string[] = [];
+
   for (const u of withToken) {
-    // Full send never targets admin or Playwright E2E accounts.
-    // admin_only mode re-adds admin via ensureAdminTarget in the route.
     if (u.id === ADMIN_USER_ID) continue;
     if (isAdminStatusExcludedUserId(u.id)) continue;
 
@@ -126,6 +132,12 @@ export async function loadWeeklyNudgeTargets(
       lastWeeklyNudgeAt: lastNudge.get(u.id) || null,
     };
     if (!isEligibleWeeklyNudge(candidate, nowMs)) continue;
+
+    if (isWeeklyNudgeHoldout(u.id)) {
+      holdoutUserIds.push(u.id);
+      continue;
+    }
+
     const variant = assignWeeklyNudgeVariant(u.id);
     const campaign = campaignForVariant(variant);
     const copy = buildWeeklyNudgeCopy({
@@ -133,7 +145,7 @@ export async function loadWeeklyNudgeTargets(
       placeName: candidate.latestPlaceName,
       placeCount: candidate.placeCount,
     });
-    out.push({
+    targets.push({
       userId: u.id,
       variant,
       campaign,
@@ -144,17 +156,25 @@ export async function loadWeeklyNudgeTargets(
       placeName: candidate.latestPlaceName,
     });
   }
-  return out;
+  return { targets, holdoutUserIds };
 }
 
-export function summarizeTargets(targets: NudgeTarget[]) {
+export function summarizeTargets(
+  targets: NudgeTarget[],
+  holdoutCount: number = 0,
+) {
   let a = 0;
   let b = 0;
   for (const t of targets) {
     if (t.variant === "a") a += 1;
     else b += 1;
   }
-  return { eligible: targets.length, variantA: a, variantB: b };
+  return {
+    eligible: targets.length + holdoutCount,
+    variantA: a,
+    variantB: b,
+    holdout: holdoutCount,
+  };
 }
 
 export function filterTargetsForSendMode(

@@ -6,11 +6,26 @@ import {
   buildWeeklyNudgeCopy,
   campaignForVariant,
   encodeWeeklyNudgeTargetText,
+  evaluateWeeklyNudgeSendGate,
   isEligibleWeeklyNudge,
+  isWeeklyNudgeHoldout,
+  isWeeklyNudgeQuietHours,
+  isWeeklyNudgeSendWindow,
   parseWeeklyNudgeTargetText,
   resolveWeeklyNudgeSendMode,
   type WeeklyNudgeCandidate,
 } from "./weeklyNudge";
+
+/** Wall-clock KST → UTC epoch ms. */
+function kstMs(
+  y: number,
+  m: number,
+  d: number,
+  h: number,
+  min: number,
+): number {
+  return Date.UTC(y, m - 1, d, h, min) - 9 * 60 * 60 * 1000;
+}
 
 const base: WeeklyNudgeCandidate = {
   userId: "11111111-1111-1111-1111-111111111111",
@@ -125,5 +140,114 @@ describe("encodeWeeklyNudgeTargetText", () => {
     const parsed = parseWeeklyNudgeTargetText(enc);
     assert.equal(parsed.campaign, "weekly_a");
     assert.equal(parsed.body, "hello|world");
+  });
+});
+
+describe("send window / quiet hours boundaries (KST)", () => {
+  // 2026-12-24 is Thursday; 2026-12-25 is Friday.
+  it("Thu 18:29 outside, 18:30–20:30 inside, 20:31 outside", () => {
+    assert.equal(isWeeklyNudgeSendWindow(kstMs(2026, 12, 24, 18, 29)), false);
+    assert.equal(isWeeklyNudgeSendWindow(kstMs(2026, 12, 24, 18, 30)), true);
+    assert.equal(isWeeklyNudgeSendWindow(kstMs(2026, 12, 24, 20, 30)), true);
+    assert.equal(isWeeklyNudgeSendWindow(kstMs(2026, 12, 24, 20, 31)), false);
+  });
+
+  it("Thu 21:00 and Fri 01:00 are quiet hours", () => {
+    assert.equal(isWeeklyNudgeQuietHours(kstMs(2026, 12, 24, 21, 0)), true);
+    assert.equal(isWeeklyNudgeQuietHours(kstMs(2026, 12, 25, 1, 0)), true);
+    assert.equal(isWeeklyNudgeQuietHours(kstMs(2026, 12, 24, 20, 30)), false);
+  });
+
+  it("full gate: boundary skips + quiet hours", () => {
+    assert.deepEqual(
+      evaluateWeeklyNudgeSendGate({
+        nowMs: kstMs(2026, 12, 24, 18, 29),
+        mode: "full",
+        alreadySentThisWeek: false,
+      }),
+      { ok: false, reason: "outside_send_window" },
+    );
+    assert.deepEqual(
+      evaluateWeeklyNudgeSendGate({
+        nowMs: kstMs(2026, 12, 24, 18, 30),
+        mode: "full",
+        alreadySentThisWeek: false,
+      }),
+      { ok: true },
+    );
+    assert.deepEqual(
+      evaluateWeeklyNudgeSendGate({
+        nowMs: kstMs(2026, 12, 24, 20, 30),
+        mode: "full",
+        alreadySentThisWeek: false,
+      }),
+      { ok: true },
+    );
+    assert.deepEqual(
+      evaluateWeeklyNudgeSendGate({
+        nowMs: kstMs(2026, 12, 24, 20, 31),
+        mode: "full",
+        alreadySentThisWeek: false,
+      }),
+      { ok: false, reason: "outside_send_window" },
+    );
+    assert.deepEqual(
+      evaluateWeeklyNudgeSendGate({
+        nowMs: kstMs(2026, 12, 24, 21, 0),
+        mode: "full",
+        alreadySentThisWeek: false,
+      }),
+      { ok: false, reason: "quiet_hours" },
+    );
+    assert.deepEqual(
+      evaluateWeeklyNudgeSendGate({
+        nowMs: kstMs(2026, 12, 25, 1, 0),
+        mode: "full",
+        alreadySentThisWeek: false,
+      }),
+      { ok: false, reason: "quiet_hours" },
+    );
+  });
+
+  it("full gate skips when already sent this week", () => {
+    assert.deepEqual(
+      evaluateWeeklyNudgeSendGate({
+        nowMs: kstMs(2026, 12, 24, 19, 0),
+        mode: "full",
+        alreadySentThisWeek: true,
+      }),
+      { ok: false, reason: "already_sent_this_week" },
+    );
+  });
+
+  it("admin_only blocked only by quiet hours", () => {
+    assert.deepEqual(
+      evaluateWeeklyNudgeSendGate({
+        nowMs: kstMs(2026, 12, 24, 12, 0),
+        mode: "admin_only",
+        alreadySentThisWeek: true,
+      }),
+      { ok: true },
+    );
+    assert.deepEqual(
+      evaluateWeeklyNudgeSendGate({
+        nowMs: kstMs(2026, 12, 25, 1, 0),
+        mode: "admin_only",
+        alreadySentThisWeek: false,
+      }),
+      { ok: false, reason: "quiet_hours" },
+    );
+  });
+});
+
+describe("isWeeklyNudgeHoldout", () => {
+  it("is stable and roughly 10%", () => {
+    assert.equal(isWeeklyNudgeHoldout(ADMIN_USER_ID), isWeeklyNudgeHoldout(ADMIN_USER_ID));
+    let hold = 0;
+    for (let i = 0; i < 1000; i++) {
+      const id = `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`;
+      if (isWeeklyNudgeHoldout(id)) hold += 1;
+    }
+    assert.ok(hold >= 50 && hold <= 150, `holdout count ${hold}`);
   });
 });

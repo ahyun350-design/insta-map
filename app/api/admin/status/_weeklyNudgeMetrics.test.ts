@@ -18,7 +18,7 @@ describe("selectLastWeeklyNudgeRound", () => {
 });
 
 describe("computeWeeklyNudgeRevisitMetrics", () => {
-  it("counts A/B send and 48h app_open revisit", () => {
+  it("counts A/B send, holdout, and 48h app_open revisit", () => {
     const m = computeWeeklyNudgeRevisitMetrics(
       [
         { user_id: "a1", created_at: "2026-12-18T16:00:00Z", target_id: "weekly_a" },
@@ -26,22 +26,27 @@ describe("computeWeeklyNudgeRevisitMetrics", () => {
         { user_id: "b2", created_at: "2026-12-18T16:01:00Z", target_id: "weekly_b" },
       ],
       [
-        { user_id: "a1", created_at: "2026-12-19T10:00:00Z" }, // within 48h
-        { user_id: "b1", created_at: "2026-12-21T16:01:00Z" }, // after 48h
+        { user_id: "a1", created_at: "2026-12-19T10:00:00Z" },
+        { user_id: "b1", created_at: "2026-12-21T16:01:00Z" },
         { user_id: "b2", created_at: "2026-12-18T20:00:00Z" },
+        { user_id: "h1", created_at: "2026-12-19T01:00:00Z" },
       ],
+      [{ user_id: "h1", created_at: "2026-12-18T16:00:00Z" }],
     );
     assert.equal(m.sent, 3);
     assert.equal(m.sentA, 1);
     assert.equal(m.sentB, 2);
+    assert.equal(m.holdout, 1);
     assert.equal(m.revisit48hA, 1);
     assert.equal(m.revisit48hB, 1);
+    assert.equal(m.revisit48hHoldout, 1);
     assert.ok(m.lastRoundAt);
   });
 
   it("returns empty when no notifications", () => {
     const m = computeWeeklyNudgeRevisitMetrics([], []);
     assert.equal(m.sent, 0);
+    assert.equal(m.holdout, 0);
     assert.equal(m.lastRoundAt, null);
   });
 });

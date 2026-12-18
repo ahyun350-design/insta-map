@@ -3,12 +3,15 @@ import { getSupabaseAdmin } from "@/lib/supabaseAdmin";
 import {
   ADMIN_USER_ID,
   WEEKLY_NUDGE_CONFIG_KEY,
+  WEEKLY_NUDGE_HOLDOUT_EVENT,
   WEEKLY_NUDGE_TYPE,
   assignWeeklyNudgeVariant,
   buildWeeklyNudgeCopy,
   campaignForVariant,
   encodeWeeklyNudgeTargetText,
+  evaluateWeeklyNudgeSendGate,
   resolveWeeklyNudgeSendMode,
+  startOfNudgeWeekKstIso,
 } from "@/lib/weeklyNudge";
 import {
   filterTargetsForSendMode,
@@ -41,6 +44,23 @@ async function readEnabled(admin: ReturnType<typeof getSupabaseAdmin>): Promise<
   if (v === true || v === "true") return true;
   if (typeof v === "boolean") return v;
   return false;
+}
+
+/** True if any non-admin weekly_nudge was inserted since this week's Thursday 00:00 KST. */
+async function hasSentThisNudgeWeek(
+  admin: ReturnType<typeof getSupabaseAdmin>,
+  nowMs: number,
+): Promise<boolean> {
+  const since = startOfNudgeWeekKstIso(nowMs);
+  const { count, error } = await admin
+    .from("notifications")
+    .select("id", { count: "exact", head: true })
+    .eq("type", WEEKLY_NUDGE_TYPE)
+    .neq("user_id", ADMIN_USER_ID)
+    .gte("created_at", since)
+    .limit(1);
+  if (error) throw error;
+  return (count ?? 0) > 0;
 }
 
 async function ensureAdminTarget(
@@ -116,6 +136,29 @@ async function insertNudge(
   return { ok: true };
 }
 
+async function recordHoldouts(
+  admin: ReturnType<typeof getSupabaseAdmin>,
+  userIds: string[],
+  nowMs: number,
+): Promise<number> {
+  if (userIds.length === 0) return 0;
+  const week = startOfNudgeWeekKstIso(nowMs);
+  let n = 0;
+  const chunk = 100;
+  for (let i = 0; i < userIds.length; i += chunk) {
+    const slice = userIds.slice(i, i + chunk);
+    const rows = slice.map((user_id) => ({
+      user_id,
+      event: WEEKLY_NUDGE_HOLDOUT_EVENT,
+      meta: { week, campaign: "holdout" },
+    }));
+    const { error } = await admin.from("user_events").insert(rows);
+    if (!error) n += slice.length;
+    else console.error("[cron/weekly-nudge] holdout insert", error.message);
+  }
+  return n;
+}
+
 export async function GET(req: Request) {
   return handle(req);
 }
@@ -147,10 +190,13 @@ async function handle(req: Request) {
     url.searchParams.get("onlyAdmin") === "1";
   const enabled = await readEnabled(admin);
   const sendMode = resolveWeeklyNudgeSendMode({ onlyAdmin, enabled });
+  const nowMs = Date.now();
 
   try {
-    let targets = await loadWeeklyNudgeTargets(admin);
-    const summary = summarizeTargets(targets);
+    const selection = await loadWeeklyNudgeTargets(admin, nowMs);
+    let targets = selection.targets;
+    const holdoutUserIds = selection.holdoutUserIds;
+    const summary = summarizeTargets(targets, holdoutUserIds.length);
 
     if (sendMode.mode === "dry_run") {
       return NextResponse.json({
@@ -160,6 +206,29 @@ async function handle(req: Request) {
         eligible: summary.eligible,
         variantA: summary.variantA,
         variantB: summary.variantB,
+        holdout: summary.holdout,
+        sent: 0,
+      });
+    }
+
+    const mode = sendMode.mode === "admin_only" ? "admin_only" : "full";
+    const alreadySentThisWeek =
+      mode === "full" ? await hasSentThisNudgeWeek(admin, nowMs) : false;
+    const gate = evaluateWeeklyNudgeSendGate({
+      nowMs,
+      mode,
+      alreadySentThisWeek,
+    });
+    if (!gate.ok) {
+      return NextResponse.json({
+        ok: true,
+        mode: "skip",
+        skipReason: gate.reason,
+        enabled,
+        eligible: summary.eligible,
+        variantA: summary.variantA,
+        variantB: summary.variantB,
+        holdout: summary.holdout,
         sent: 0,
       });
     }
@@ -181,6 +250,11 @@ async function handle(req: Request) {
       else if (r.error) errors.push(r.error.slice(0, 120));
     }
 
+    let holdoutRecorded = 0;
+    if (sendMode.mode === "full") {
+      holdoutRecorded = await recordHoldouts(admin, holdoutUserIds, nowMs);
+    }
+
     return NextResponse.json({
       ok: true,
       mode: sendMode.mode,
@@ -188,6 +262,8 @@ async function handle(req: Request) {
       eligible: summary.eligible,
       variantA: summary.variantA,
       variantB: summary.variantB,
+      holdout: summary.holdout,
+      holdoutRecorded,
       sent,
       errors: errors.slice(0, 5),
     });

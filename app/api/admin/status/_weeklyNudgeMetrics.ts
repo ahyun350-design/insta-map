@@ -1,5 +1,5 @@
 /**
- * Last weekly_nudge round → A/B send counts + 48h revisit (app_open).
+ * Last weekly_nudge round → A/B send + holdout + 48h revisit (app_open).
  * Pure helpers for admin status card; no PII in output.
  */
 
@@ -14,13 +14,20 @@ export type WeeklyNudgeAppOpenRow = {
   created_at: string;
 };
 
+export type WeeklyNudgeHoldoutRow = {
+  user_id: string;
+  created_at: string;
+};
+
 export type WeeklyNudgeStatusMetrics = {
   lastRoundAt: string | null;
   sent: number;
   sentA: number;
   sentB: number;
+  holdout: number;
   revisit48hA: number;
   revisit48hB: number;
+  revisit48hHoldout: number;
 };
 
 const MS_48H = 48 * 60 * 60 * 1000;
@@ -33,8 +40,10 @@ export function emptyWeeklyNudgeMetrics(): WeeklyNudgeStatusMetrics {
     sent: 0,
     sentA: 0,
     sentB: 0,
+    holdout: 0,
     revisit48hA: 0,
     revisit48hB: 0,
+    revisit48hHoldout: 0,
   };
 }
 
@@ -57,9 +66,12 @@ export function selectLastWeeklyNudgeRound(
 export function computeWeeklyNudgeRevisitMetrics(
   notifs: WeeklyNudgeNotifRow[],
   opens: WeeklyNudgeAppOpenRow[],
+  holdouts: WeeklyNudgeHoldoutRow[] = [],
 ): WeeklyNudgeStatusMetrics {
   const round = selectLastWeeklyNudgeRound(notifs);
-  if (round.length === 0) return emptyWeeklyNudgeMetrics();
+  if (round.length === 0 && holdouts.length === 0) {
+    return emptyWeeklyNudgeMetrics();
+  }
 
   const byUser = new Map<string, { at: number; camp: string }>();
   let lastRoundAt: string | null = null;
@@ -75,6 +87,25 @@ export function computeWeeklyNudgeRevisitMetrics(
     }
     if (!byUser.has(uid)) {
       byUser.set(uid, { at, camp: String(n.target_id || "") });
+    }
+  }
+
+  // Holdouts clustered to the same round (or alone if no notifs yet).
+  const holdoutAnchor = lastMs || Math.max(
+    0,
+    ...holdouts.map((h) => Date.parse(h.created_at)).filter(Number.isFinite),
+  );
+  const holdoutByUser = new Map<string, number>();
+  for (const h of holdouts) {
+    const uid = String(h.user_id || "").trim();
+    if (!uid) continue;
+    const at = Date.parse(h.created_at);
+    if (!Number.isFinite(at)) continue;
+    if (holdoutAnchor && Math.abs(at - holdoutAnchor) > ROUND_CLUSTER_MS) continue;
+    if (!holdoutByUser.has(uid)) holdoutByUser.set(uid, at);
+    if (at >= lastMs) {
+      lastMs = at;
+      lastRoundAt = h.created_at;
     }
   }
 
@@ -106,12 +137,20 @@ export function computeWeeklyNudgeRevisitMetrics(
     else if (isB) revisit48hB += 1;
   }
 
+  let revisit48hHoldout = 0;
+  for (const [uid, at] of holdoutByUser) {
+    const times = opensByUser.get(uid) || [];
+    if (times.some((t) => t >= at && t <= at + MS_48H)) revisit48hHoldout += 1;
+  }
+
   return {
     lastRoundAt,
     sent: byUser.size,
     sentA,
     sentB,
+    holdout: holdoutByUser.size,
     revisit48hA,
     revisit48hB,
+    revisit48hHoldout,
   };
 }

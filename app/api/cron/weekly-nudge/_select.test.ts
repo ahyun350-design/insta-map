@@ -22,11 +22,12 @@ describe("summarizeTargets / filterTargetsForSendMode", () => {
     t({ userId: "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", variant: "b" }),
   ];
 
-  it("counts A/B", () => {
-    assert.deepEqual(summarizeTargets(targets), {
-      eligible: 3,
+  it("counts A/B and holdout", () => {
+    assert.deepEqual(summarizeTargets(targets, 4), {
+      eligible: 7,
       variantA: 2,
       variantB: 1,
+      holdout: 4,
     });
   });
 
@@ -47,7 +48,6 @@ describe("summarizeTargets / filterTargetsForSendMode", () => {
 
 describe("admin/E2E exclusion contract", () => {
   it("full mode without admin id sends only non-admin; admin_only needs admin in list", () => {
-    // loadWeeklyNudgeTargets skips ADMIN_USER_ID (+ E2E); admin_only uses ensureAdminTarget.
     const withoutAdmin = [
       t({ userId: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", variant: "a" }),
       t({ userId: "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", variant: "b" }),

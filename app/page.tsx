@@ -186,14 +186,16 @@ type AdminStatusPayload = {
   };
   /** Anonymous user KF Kakao REST calls today (UTC). */
   userSearchKfKakaoCallsToday?: number;
-  /** Last weekly_nudge round: A/B send + 48h app_open revisit. */
+  /** Last weekly_nudge round: A/B/holdout + 48h app_open revisit. */
   weeklyNudge?: {
     lastRoundAt: string | null;
     sent: number;
     sentA: number;
     sentB: number;
+    holdout?: number;
     revisit48hA: number;
     revisit48hB: number;
+    revisit48hHoldout?: number;
   };
 };
 
@@ -22069,11 +22071,13 @@ function HomePageContent() {
                                     false,
                                   )}
                                   {row(
-                                    "주간 알림 재방문(48h·A/B)",
+                                    "주간 알림 재방문(48h·A/B/holdout)",
                                     (() => {
                                       const w = adminStatus.weeklyNudge;
                                       if (!w || !w.lastRoundAt) return "회차 없음";
-                                      return `A ${w.revisit48hA}/${w.sentA} · B ${w.revisit48hB}/${w.sentB} (발송 ${w.sent})`;
+                                      const h = w.holdout ?? 0;
+                                      const hRev = w.revisit48hHoldout ?? 0;
+                                      return `A ${w.revisit48hA}/${w.sentA} · B ${w.revisit48hB}/${w.sentB} · H ${hRev}/${h} (발송 ${w.sent})`;
                                     })(),
                                     false,
                                   )}
