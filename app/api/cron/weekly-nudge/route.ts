@@ -3,12 +3,13 @@ import { getSupabaseAdmin } from "@/lib/supabaseAdmin";
 import {
   ADMIN_USER_ID,
   WEEKLY_NUDGE_CONFIG_KEY,
+  WEEKLY_NUDGE_HOLDOUT_EVENT,
   WEEKLY_NUDGE_TYPE,
-  assignWeeklyNudgeVariant,
-  buildWeeklyNudgeCopy,
-  campaignForVariant,
-  encodeWeeklyNudgeTargetText,
+  buildAdminMirrorNudges,
+  evaluateWeeklyNudgeSendGate,
   resolveWeeklyNudgeSendMode,
+  startOfNudgeWeekKstIso,
+  type AdminMirrorNudge,
 } from "@/lib/weeklyNudge";
 import {
   filterTargetsForSendMode,
@@ -43,18 +44,34 @@ async function readEnabled(admin: ReturnType<typeof getSupabaseAdmin>): Promise<
   return false;
 }
 
-async function ensureAdminTarget(
+/** True if any non-admin weekly_nudge was inserted since this week's Thursday 00:00 KST. */
+async function hasSentThisNudgeWeek(
   admin: ReturnType<typeof getSupabaseAdmin>,
-  targets: NudgeTarget[],
-): Promise<NudgeTarget[]> {
-  if (targets.some((t) => t.userId === ADMIN_USER_ID)) return targets;
+  nowMs: number,
+): Promise<boolean> {
+  const since = startOfNudgeWeekKstIso(nowMs);
+  const { count, error } = await admin
+    .from("notifications")
+    .select("id", { count: "exact", head: true })
+    .eq("type", WEEKLY_NUDGE_TYPE)
+    .neq("user_id", ADMIN_USER_ID)
+    .gte("created_at", since)
+    .limit(1);
+  if (error) throw error;
+  return (count ?? 0) > 0;
+}
+
+/** Load admin place context for A/B mirror copy (eligibility ignored). */
+async function loadAdminMirrorNudges(
+  admin: ReturnType<typeof getSupabaseAdmin>,
+): Promise<AdminMirrorNudge[]> {
   const { data: user } = await admin
     .from("users")
     .select("id,fcm_token")
     .eq("id", ADMIN_USER_ID)
     .maybeSingle();
   const token = (user as { fcm_token?: string | null } | null)?.fcm_token;
-  if (!token) return targets;
+  if (!token || !String(token).trim()) return [];
 
   const { count } = await admin
     .from("places")
@@ -72,26 +89,20 @@ async function ensureAdminTarget(
     typeof (latest as { name?: string } | null)?.name === "string"
       ? String((latest as { name: string }).name)
       : null;
-  const variant = assignWeeklyNudgeVariant(ADMIN_USER_ID);
-  const campaign = campaignForVariant(variant);
-  const copy = buildWeeklyNudgeCopy({
-    variant,
-    placeName,
-    placeCount: Math.max(1, placeCount),
-  });
-  return [
-    ...targets,
-    {
-      userId: ADMIN_USER_ID,
-      variant,
-      campaign,
-      title: copy.title,
-      body: copy.body,
-      targetText: encodeWeeklyNudgeTargetText(campaign, copy.body),
-      placeCount: Math.max(1, placeCount),
-      placeName,
-    },
-  ];
+  return buildAdminMirrorNudges({ placeName, placeCount });
+}
+
+function mirrorToTarget(m: AdminMirrorNudge): NudgeTarget {
+  return {
+    userId: m.userId,
+    variant: m.variant,
+    campaign: m.campaign,
+    title: m.title,
+    body: m.body,
+    targetText: m.targetText,
+    placeCount: m.placeCount,
+    placeName: m.placeName,
+  };
 }
 
 async function insertNudge(
@@ -114,6 +125,29 @@ async function insertNudge(
   });
   if (error) return { ok: false, error: error.message };
   return { ok: true };
+}
+
+async function recordHoldouts(
+  admin: ReturnType<typeof getSupabaseAdmin>,
+  userIds: string[],
+  nowMs: number,
+): Promise<number> {
+  if (userIds.length === 0) return 0;
+  const week = startOfNudgeWeekKstIso(nowMs);
+  let n = 0;
+  const chunk = 100;
+  for (let i = 0; i < userIds.length; i += chunk) {
+    const slice = userIds.slice(i, i + chunk);
+    const rows = slice.map((user_id) => ({
+      user_id,
+      event: WEEKLY_NUDGE_HOLDOUT_EVENT,
+      meta: { week, campaign: "holdout" },
+    }));
+    const { error } = await admin.from("user_events").insert(rows);
+    if (!error) n += slice.length;
+    else console.error("[cron/weekly-nudge] holdout insert", error.message);
+  }
+  return n;
 }
 
 export async function GET(req: Request) {
@@ -147,10 +181,13 @@ async function handle(req: Request) {
     url.searchParams.get("onlyAdmin") === "1";
   const enabled = await readEnabled(admin);
   const sendMode = resolveWeeklyNudgeSendMode({ onlyAdmin, enabled });
+  const nowMs = Date.now();
 
   try {
-    let targets = await loadWeeklyNudgeTargets(admin);
-    const summary = summarizeTargets(targets);
+    const selection = await loadWeeklyNudgeTargets(admin, nowMs);
+    const targets = selection.targets;
+    const holdoutUserIds = selection.holdoutUserIds;
+    const summary = summarizeTargets(targets, holdoutUserIds.length);
 
     if (sendMode.mode === "dry_run") {
       return NextResponse.json({
@@ -160,25 +197,63 @@ async function handle(req: Request) {
         eligible: summary.eligible,
         variantA: summary.variantA,
         variantB: summary.variantB,
+        holdout: summary.holdout,
         sent: 0,
+        adminSent: 0,
       });
     }
 
-    if (sendMode.mode === "admin_only") {
-      targets = await ensureAdminTarget(admin, targets);
+    const mode = sendMode.mode === "admin_only" ? "admin_only" : "full";
+    const alreadySentThisWeek =
+      mode === "full" ? await hasSentThisNudgeWeek(admin, nowMs) : false;
+    const gate = evaluateWeeklyNudgeSendGate({
+      nowMs,
+      mode,
+      alreadySentThisWeek,
+    });
+    if (!gate.ok) {
+      return NextResponse.json({
+        ok: true,
+        mode: "skip",
+        skipReason: gate.reason,
+        enabled,
+        eligible: summary.eligible,
+        variantA: summary.variantA,
+        variantB: summary.variantB,
+        holdout: summary.holdout,
+        sent: 0,
+        adminSent: 0,
+      });
     }
 
-    const toSend = filterTargetsForSendMode(
+    const userToSend = filterTargetsForSendMode(
       targets,
       sendMode.mode === "admin_only" ? "admin_only" : "full",
     );
+    // admin_only: user list empty; still mirror A+B to admin below.
+    const adminMirrors = (await loadAdminMirrorNudges(admin)).map(mirrorToTarget);
 
     let sent = 0;
+    let adminSent = 0;
     const errors: string[] = [];
-    for (const t of toSend) {
+
+    if (sendMode.mode === "full") {
+      for (const t of userToSend) {
+        const r = await insertNudge(admin, t);
+        if (r.ok) sent += 1;
+        else if (r.error) errors.push(r.error.slice(0, 120));
+      }
+    }
+
+    for (const t of adminMirrors) {
       const r = await insertNudge(admin, t);
-      if (r.ok) sent += 1;
+      if (r.ok) adminSent += 1;
       else if (r.error) errors.push(r.error.slice(0, 120));
+    }
+
+    let holdoutRecorded = 0;
+    if (sendMode.mode === "full") {
+      holdoutRecorded = await recordHoldouts(admin, holdoutUserIds, nowMs);
     }
 
     return NextResponse.json({
@@ -188,7 +263,10 @@ async function handle(req: Request) {
       eligible: summary.eligible,
       variantA: summary.variantA,
       variantB: summary.variantB,
+      holdout: summary.holdout,
+      holdoutRecorded,
       sent,
+      adminSent,
       errors: errors.slice(0, 5),
     });
   } catch (e) {

@@ -1,5 +1,6 @@
-# Thursday 19:00 KST weekly re-engagement nudge.
-# Default dry-run unless app_config.weekly_nudge_enabled=true (keep false until ready).
+# Thursday 18:30–20:30 KST: run every 30m. Server skips outside window / quiet hours /
+# already-sent-this-week so at most one full send lands in the window.
+# Default dry-run unless app_config.weekly_nudge_enabled=true.
 # only=admin for manual admin test: workflow_dispatch input.
 #
 # Secrets:
@@ -10,7 +11,12 @@ name: weekly-nudge
 
 on:
   schedule:
-    - cron: "0 10 * * 4" # UTC 10:00 = KST 19:00 Thursday
+    # KST = UTC+9 → Thu 18:30, 19:00, 19:30, 20:00, 20:30 KST
+    - cron: "30 9 * * 4"
+    - cron: "0 10 * * 4"
+    - cron: "30 10 * * 4"
+    - cron: "0 11 * * 4"
+    - cron: "30 11 * * 4"
   workflow_dispatch:
     inputs:
       only_admin:

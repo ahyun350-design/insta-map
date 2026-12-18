@@ -22,11 +22,12 @@ describe("summarizeTargets / filterTargetsForSendMode", () => {
     t({ userId: "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", variant: "b" }),
   ];
 
-  it("counts A/B", () => {
-    assert.deepEqual(summarizeTargets(targets), {
-      eligible: 3,
+  it("counts A/B and holdout", () => {
+    assert.deepEqual(summarizeTargets(targets, 4), {
+      eligible: 7,
       variantA: 2,
       variantB: 1,
+      holdout: 4,
     });
   });
 
@@ -42,5 +43,17 @@ describe("summarizeTargets / filterTargetsForSendMode", () => {
 
   it("full sends all eligible", () => {
     assert.equal(filterTargetsForSendMode(targets, "full").length, 3);
+  });
+});
+
+describe("admin/E2E exclusion contract", () => {
+  it("full mode without admin id sends only non-admin; admin_only needs admin in list", () => {
+    const withoutAdmin = [
+      t({ userId: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", variant: "a" }),
+      t({ userId: "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", variant: "b" }),
+    ];
+    assert.equal(filterTargetsForSendMode(withoutAdmin, "full").length, 2);
+    assert.equal(filterTargetsForSendMode(withoutAdmin, "admin_only").length, 0);
+    assert.ok(ADMIN_USER_ID.length > 0);
   });
 });

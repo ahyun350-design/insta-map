@@ -5,7 +5,8 @@ import { FirebaseMessaging } from "@capacitor-firebase/messaging";
 import { Capacitor } from "@capacitor/core";
 import { useEffect } from "react";
 import { supabase } from "./supabase";
-import { track } from "./track";
+import { stashPushOpenCampaign } from "./pushOpenCampaign";
+import { trackAsync } from "./track";
 
 /** 배지 API — 네이티브 플러그인에 포함, 일부 배포의 .d.ts에는 아직 없을 수 있음 */
 type FirebaseMessagingWithBadge = typeof FirebaseMessaging & {
@@ -31,6 +32,44 @@ async function clearDeliveredNotificationsQuietly() {
   }
 }
 
+function campaignFromData(data: { campaign?: string; type?: string } | undefined): string | null {
+  if (data?.campaign && String(data.campaign).trim()) return String(data.campaign).trim();
+  if (data?.type && String(data.type).trim()) return String(data.type).trim();
+  return null;
+}
+
+function hrefForPushData(data: {
+  type?: string;
+  room_id?: string;
+  post_id?: string;
+  actor_username?: string;
+  campaign?: string;
+} | undefined): string | null {
+  if (!data?.type) return null;
+  if (data.type === "message" && data.room_id) {
+    return `/?openChatRoom=${encodeURIComponent(data.room_id)}`;
+  }
+  if ((data.type === "like" || data.type === "comment") && data.post_id) {
+    return `/?postId=${encodeURIComponent(data.post_id)}`;
+  }
+  if (data.type === "follow" && data.actor_username) {
+    return `/profile/${encodeURIComponent(data.actor_username)}`;
+  }
+  if (data.type === "extract_complete") {
+    return "/?tab=saved";
+  }
+  if (data.type === "extract_share_outcome") {
+    return "/?tab=saved&skipReview=1";
+  }
+  if (data.type === "weekly_nudge") {
+    const camp = campaignFromData(data);
+    const q = new URLSearchParams({ tab: "saved" });
+    if (camp) q.set("campaign", camp);
+    return `/?${q.toString()}`;
+  }
+  return null;
+}
+
 export function usePushNotifications(userId: string | undefined) {
   useEffect(() => {
     if (!userId) return;
@@ -44,6 +83,44 @@ export function usePushNotifications(userId: string | undefined) {
 
     const init = async () => {
       try {
+        // Register tap listener before getToken so cold-start actions are not dropped.
+        notificationActionListener = await FirebaseMessaging.addListener(
+          "notificationActionPerformed",
+          (event) => {
+            console.log("[push] 클릭", event.notification?.data);
+            const data = event.notification?.data as
+              | {
+                  type?: string;
+                  room_id?: string;
+                  post_id?: string;
+                  actor_username?: string;
+                  campaign?: string;
+                }
+              | undefined;
+            const campaign = campaignFromData(data);
+            if (campaign) stashPushOpenCampaign(campaign);
+
+            void (async () => {
+              if (campaign) {
+                await trackAsync("push_open", { campaign });
+              }
+              const href = hrefForPushData(data);
+              if (href) window.location.href = href;
+            })();
+          },
+        );
+
+        notificationReceivedListener = await FirebaseMessaging.addListener(
+          "notificationReceived",
+          (event) => {
+            const data = event.notification?.data as { type?: string } | undefined;
+            if (data?.type === "extract_complete") {
+              return;
+            }
+            console.log("[push] 도착", event.notification);
+          },
+        );
+
         const perm = await FirebaseMessaging.requestPermissions();
         if (perm.receive !== "granted") {
           console.log("[push] 권한 거부됨");
@@ -59,49 +136,6 @@ export function usePushNotifications(userId: string | undefined) {
         tokenReceivedListener = await FirebaseMessaging.addListener("tokenReceived", async (event) => {
           console.log("[push] FCM token 갱신", event.token);
           if (event.token) await saveFcmToken(userId, event.token);
-        });
-
-        // Foreground banners: capacitor.config FirebaseMessaging.presentationOptions: []
-        notificationReceivedListener = await FirebaseMessaging.addListener("notificationReceived", (event) => {
-          const data = event.notification?.data as { type?: string } | undefined;
-          if (data?.type === "extract_complete") {
-            // App already shows extract UI when foreground — ignore
-            return;
-          }
-          console.log("[push] 도착", event.notification);
-        });
-
-        notificationActionListener = await FirebaseMessaging.addListener("notificationActionPerformed", (event) => {
-          console.log("[push] 클릭", event.notification?.data);
-          const data = event.notification?.data as
-            | {
-                type?: string;
-                room_id?: string;
-                post_id?: string;
-                actor_username?: string;
-                campaign?: string;
-              }
-            | undefined;
-          if (data?.campaign) {
-            track("push_open", { campaign: String(data.campaign) });
-          } else if (data?.type) {
-            track("push_open", { campaign: String(data.type) });
-          }
-          if (data?.type === "message" && data?.room_id) {
-            window.location.href = `/?openChatRoom=${encodeURIComponent(data.room_id)}`;
-          } else if ((data?.type === "like" || data?.type === "comment") && data?.post_id) {
-            window.location.href = `/?postId=${encodeURIComponent(data.post_id)}`;
-          } else if (data?.type === "follow" && data?.actor_username) {
-            window.location.href = `/profile/${encodeURIComponent(data.actor_username)}`;
-          } else if (data?.type === "extract_complete") {
-            // Saved tab — places land there; extract review resumes via /api/extract/pending-review
-            window.location.href = "/?tab=saved";
-          } else if (data?.type === "extract_share_outcome") {
-            // Quiet share outcomes — saved tab only; do not restore extract review
-            window.location.href = "/?tab=saved&skipReview=1";
-          } else if (data?.type === "weekly_nudge") {
-            window.location.href = "/?tab=saved";
-          }
         });
       } catch (e) {
         console.error("[push] 초기화 실패", e);
