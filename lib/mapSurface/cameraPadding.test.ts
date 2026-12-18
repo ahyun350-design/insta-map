@@ -27,6 +27,35 @@ test("search fit padding: the visible sheet only (no card height carried over)",
   assert.deepEqual(searchFitPadding(-5), searchFitPadding(0));
 });
 
+test("search fit padding: grows left/right/top by pin label width", () => {
+  assert.deepEqual(searchFitPadding(260, { labelPadPx: 96 }), {
+    top: 108, // floor still wins over 96
+    right: 96,
+    bottom: 280,
+    left: 96,
+  });
+  assert.deepEqual(searchFitPadding(260, { labelPadPx: 120 }), {
+    top: 120,
+    right: 120,
+    bottom: 280,
+    left: 120,
+  });
+  // label pad below the chrome/side floors → floors win
+  assert.deepEqual(searchFitPadding(0, { labelPadPx: 20 }), {
+    top: 108,
+    right: 28,
+    bottom: 28,
+    left: 28,
+  });
+});
+
+test("search fit padding: pin icon + 16px floors beat the chrome side floor", () => {
+  assert.deepEqual(
+    searchFitPadding(260, { pinSidePadPx: 37, pinTopPadPx: 68 }),
+    { top: 108, right: 37, bottom: 280, left: 37 },
+  );
+});
+
 test("search fit: an earlier card's inset on the map is cleared before fitting", () => {
   // Fake map holding a card camera's inset; fitBounds adds the map's inset to `padding`.
   const calls: string[] = [];

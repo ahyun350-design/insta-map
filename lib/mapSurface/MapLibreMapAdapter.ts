@@ -114,6 +114,15 @@ import { installLabelDupHide } from "./labelDupHide";
 import { installHtmlMarkerOverlapHide } from "./htmlMarkerOverlapHide";
 import { installSearchPinBasemapHide } from "./searchPinBasemapHide";
 import { resolveSearchPinOverlap, SEARCH_PIN_OVERLAP_PX } from "./searchPinOverlap";
+import {
+  resolveSearchPinLabelLayout,
+  searchLabelFitPadPx,
+} from "./searchPinLabelLayout";
+import {
+  pinTipInViewport,
+  searchFitPinEdgePadPx,
+  trimFitPointsToViewport,
+} from "./searchFitViewport";
 import { LABEL_SORT } from "./labelSortKeys";
 import {
   composeMapCanvasToJpeg,
@@ -310,6 +319,10 @@ export class MapLibreMapAdapter implements CompactMapSurface, ExpandedMapSurface
   private searchPinCount = 0;
   private searchPins: SearchPinInput[] = [];
   private searchPinSeq = 0;
+  /** After fit: only these pin ids render (far outliers stay off the map). */
+  private searchFitIds: Set<string> | null = null;
+  /** Sheet inset used for the last search fit (viewport membership). */
+  private searchFitSheetInsetPx = 0;
   /** Current camera move began with a user gesture (drag / pinch / wheel / dblclick). */
   private moveByUser = false;
   private resultDimOn = false;
@@ -915,6 +928,8 @@ export class MapLibreMapAdapter implements CompactMapSurface, ExpandedMapSurface
       className,
       onClick: this.onAttributionClick ?? undefined,
       includeSangga: readSelfTilesEnabled() && !isSelfTilesBroken(),
+      // Expanded: ⓘ toggle so the credit stays small above the results sheet.
+      collapsible: this.mode === "expanded",
     });
     this.touchCleanups.push(cleanup);
   }
@@ -1383,12 +1398,29 @@ export class MapLibreMapAdapter implements CompactMapSurface, ExpandedMapSurface
         "text-field": ["coalesce", ["get", "label"], ""],
         "text-font": ["Noto Sans Bold"],
         "text-size": 12,
-        "text-anchor": "top",
-        "text-offset": [0, 0.15],
+        // Edge flip: left/right = inward of the clipped edge; default below tip.
+        "text-anchor": [
+          "match",
+          ["get", "labelAnchor"],
+          "left",
+          "left",
+          "right",
+          "right",
+          "top",
+        ],
+        "text-offset": [
+          "match",
+          ["get", "labelAnchor"],
+          "left",
+          ["literal", [0.55, 0]],
+          "right",
+          ["literal", [-0.55, 0]],
+          ["literal", [0, 0.15]],
+        ],
         "text-max-width": 8,
-        // Top of style stack → beats all basemap labels; text-optional keeps icons if two search labels collide.
-        "text-allow-overlap": false,
-        "text-ignore-placement": false,
+        // Overlap hide is applied in writeSearchPinFeatures (omit label); keep icons.
+        "text-allow-overlap": true,
+        "text-ignore-placement": true,
         "text-optional": true,
       },
       paint: {
@@ -2724,6 +2756,8 @@ export class MapLibreMapAdapter implements CompactMapSurface, ExpandedMapSurface
   setSelectedSearchPin(id: string | null) {
     if (this.selectedSearchPinId === id) return;
     this.selectedSearchPinId = id;
+    // List tap on a fit-excluded row: still show that one pin.
+    if (id && this.searchFitIds) this.searchFitIds.add(id);
     if (this.searchPins.length > 0) this.refreshSearchPinOverlap();
   }
 
@@ -2736,12 +2770,15 @@ export class MapLibreMapAdapter implements CompactMapSurface, ExpandedMapSurface
     if (!map?.getSource(SEARCH_SOURCE)) return;
     this.searchPinCount = pins.length;
     this.searchPins = pins;
+    this.searchFitIds = null;
+    this.collapseCornerAttribution();
     if (!pins.some((p) => p.id === this.selectedSearchPinId)) {
       this.selectedSearchPinId = null;
     }
     const seq = ++this.searchPinSeq;
     if (pins.length === 0) {
       this.selectedSearchPinId = null;
+      this.searchFitIds = null;
       (map.getSource(SEARCH_SOURCE) as GeoJSONSource).setData({
         type: "FeatureCollection",
         features: [],
@@ -2773,6 +2810,20 @@ export class MapLibreMapAdapter implements CompactMapSurface, ExpandedMapSurface
   private writeSearchPinFeatures() {
     const map = this.map;
     if (!map?.getSource(SEARCH_SOURCE) || this.searchPins.length === 0) return;
+    let canvasW = 390;
+    let canvasH = 600;
+    try {
+      const c = map.getCanvas();
+      canvasW = c?.clientWidth || canvasW;
+      canvasH = c?.clientHeight || canvasH;
+    } catch {
+      /* style reloading */
+    }
+    const pinPad = searchFitPinEdgePadPx();
+    const fitPad = searchFitPadding(this.searchFitSheetInsetPx, {
+      pinSidePadPx: pinPad.side,
+      pinTopPadPx: pinPad.top,
+    });
     const projected = this.searchPins.map((p, rank) => {
       let x = 0;
       let y = 0;
@@ -2783,18 +2834,69 @@ export class MapLibreMapAdapter implements CompactMapSurface, ExpandedMapSurface
       } catch {
         /* style reloading */
       }
-      return { id: p.id, rank, x, y };
+      const selected = this.selectedSearchPinId != null && p.id === this.selectedSearchPinId;
+      const inFitSet = !this.searchFitIds || this.searchFitIds.has(p.id) || selected;
+      // Always drop tips that sit outside the usable map band (maxZoom overflow / pre-fit).
+      const inView =
+        selected ||
+        pinTipInViewport({ x, y }, { width: canvasW, height: canvasH }, fitPad);
+      return { id: p.id, rank, x, y, label: p.label, mapHidden: !inFitSet || !inView };
     });
-    const resolved = resolveSearchPinOverlap(projected, this.selectedSearchPinId, SEARCH_PIN_OVERLAP_PX);
+    const overlapInputs = projected.filter((p) => !p.mapHidden);
+    const resolved = resolveSearchPinOverlap(
+      overlapInputs,
+      this.selectedSearchPinId,
+      SEARCH_PIN_OVERLAP_PX,
+    );
     const byId = new Map(resolved.map((r) => [r.id, r]));
+    const labelLayout = resolveSearchPinLabelLayout(
+      overlapInputs.map((p) => {
+        const r = byId.get(p.id);
+        const role = r?.role;
+        const pinAllowsLabel = role !== "hidden" && role !== "compact";
+        return {
+          id: p.id,
+          rank: p.rank,
+          x: p.x,
+          y: p.y,
+          label: p.label,
+          pinAllowsLabel,
+        };
+      }),
+      this.selectedSearchPinId,
+      { width: canvasW, height: canvasH },
+    );
+    const labelById = new Map(labelLayout.map((l) => [l.id, l]));
 
     (map.getSource(SEARCH_SOURCE) as GeoJSONSource).setData({
       type: "FeatureCollection",
       features: this.searchPins.map((p, rank) => {
+        const proj = projected[rank]!;
+        if (proj.mapHidden) {
+          return {
+            type: "Feature" as const,
+            properties: {
+              id: p.id,
+              rank,
+              icon: adminSearchPinSvg("compact").imageId,
+              sortKey: LABEL_SORT.searchBase + rank,
+              keep: 0,
+              hidden: 1,
+              labelAnchor: "top",
+            },
+            geometry: { type: "Point" as const, coordinates: [p.lng, p.lat] },
+          };
+        }
         const r = byId.get(p.id);
         const role: AdminSearchPinRole =
           r?.role === "hidden" ? "compact" : (r?.role as AdminSearchPinRole) || (rank === 0 ? "top" : "rest");
         const keep = role === "selected" || role === "top" ? 1 : 0;
+        const lab = labelById.get(p.id);
+        const showLabel =
+          Boolean(p.label) &&
+          r?.role !== "hidden" &&
+          role !== "compact" &&
+          lab?.showLabel !== false;
         return {
           type: "Feature" as const,
           properties: {
@@ -2804,14 +2906,17 @@ export class MapLibreMapAdapter implements CompactMapSurface, ExpandedMapSurface
             sortKey: r?.sortKey ?? LABEL_SORT.searchBase + rank,
             keep,
             hidden: r?.role === "hidden" ? 1 : 0,
-            ...(p.label && r?.role !== "hidden" && role !== "compact" ? { label: p.label } : {}),
+            labelAnchor: lab?.anchor ?? "top",
+            ...(showLabel ? { label: p.label } : {}),
           },
           geometry: { type: "Point" as const, coordinates: [p.lng, p.lat] },
         };
       }),
     });
     this.searchPinBasemapHide?.setPins(
-      projected.filter((p) => byId.get(p.id)?.visible !== false).map((p) => ({ x: p.x, y: p.y })),
+      projected
+        .filter((p) => !p.mapHidden && byId.get(p.id)?.visible !== false)
+        .map((p) => ({ x: p.x, y: p.y })),
     );
     this.raiseResultLayers();
     this.setResultDim(true);
@@ -2874,16 +2979,109 @@ export class MapLibreMapAdapter implements CompactMapSurface, ExpandedMapSurface
     const map = this.map;
     if (!map) return;
     this.moveByUser = false;
-    fitSearchResultsOn(map, points, searchFitPadding(sheetInsetPx));
+    this.searchFitSheetInsetPx = Math.max(0, Math.round(sheetInsetPx));
+    const labels = this.searchPins
+      .map((p) => (p.label ? String(p.label) : ""))
+      .filter((s) => s.length > 0);
+    const labelPadPx = searchLabelFitPadPx(labels);
+    const pinPad = searchFitPinEdgePadPx();
+    const padding = searchFitPadding(sheetInsetPx, {
+      labelPadPx,
+      pinSidePadPx: pinPad.side,
+      pinTopPadPx: pinPad.top,
+    });
+    let canvasW = 390;
+    let canvasH = 600;
+    try {
+      const c = map.getCanvas();
+      canvasW = c?.clientWidth || canvasW;
+      canvasH = c?.clientHeight || canvasH;
+    } catch {
+      /* style reloading */
+    }
+    const usable = {
+      widthPx: Math.max(1, canvasW - padding.left - padding.right),
+      heightPx: Math.max(1, canvasH - padding.top - padding.bottom),
+    };
+    const trimmed = trimFitPointsToViewport(points, usable, 16);
+    fitSearchResultsOn(map, trimmed, padding);
+
+    const ids = new Set<string>();
+    if (trimmed.length) {
+      let minLat = Infinity, maxLat = -Infinity, minLng = Infinity, maxLng = -Infinity;
+      for (const pt of trimmed) {
+        minLat = Math.min(minLat, pt.lat);
+        maxLat = Math.max(maxLat, pt.lat);
+        minLng = Math.min(minLng, pt.lng);
+        maxLng = Math.max(maxLng, pt.lng);
+        const hit = this.searchPins.find(
+          (p) => Math.abs(p.lat - pt.lat) < 1e-5 && Math.abs(p.lng - pt.lng) < 1e-5,
+        );
+        if (hit) ids.add(hit.id);
+      }
+      // Pad the geographic box slightly so float noise does not drop a fitted pin.
+      const padLat = Math.max(1e-5, (maxLat - minLat) * 0.02);
+      const padLng = Math.max(1e-5, (maxLng - minLng) * 0.02);
+      for (const p of this.searchPins) {
+        if (
+          p.lat >= minLat - padLat &&
+          p.lat <= maxLat + padLat &&
+          p.lng >= minLng - padLng &&
+          p.lng <= maxLng + padLng
+        ) {
+          ids.add(p.id);
+        }
+      }
+    }
+    this.searchFitIds = ids.size > 0 ? ids : null;
+    this.collapseCornerAttribution();
+    if (this.searchPins.length > 0) this.writeSearchPinFeatures();
+  }
+
+  /** Keep map credit as ⓘ until the user expands it. */
+  private collapseCornerAttribution() {
+    const host = this.hostEl;
+    if (!host) return;
+    const wrap = host.querySelector<HTMLElement>('[data-testid="maplibre-attrib-wrap"]');
+    const toggle = host.querySelector<HTMLElement>('[data-testid="maplibre-attrib-toggle"]');
+    const credit = host.querySelector<HTMLElement>('[data-testid="maplibre-corner-attribution"]');
+    if (!wrap || !toggle || !credit) return;
+    wrap.classList.add("is-collapsed");
+    credit.hidden = true;
+    toggle.setAttribute("aria-expanded", "false");
   }
 
   searchPinPoints() {
     const map = this.map;
     if (!map) return [];
-    return this.searchPins.map((p) => {
-      const pt = map.project([p.lng, p.lat]);
-      return { id: p.id, x: pt.x, y: pt.y };
+    const pinPad = searchFitPinEdgePadPx();
+    const fitPad = searchFitPadding(this.searchFitSheetInsetPx, {
+      pinSidePadPx: pinPad.side,
+      pinTopPadPx: pinPad.top,
     });
+    let canvasW = 390;
+    let canvasH = 600;
+    try {
+      const c = map.getCanvas();
+      canvasW = c?.clientWidth || canvasW;
+      canvasH = c?.clientHeight || canvasH;
+    } catch {
+      /* noop */
+    }
+    const out: Array<{ id: string; x: number; y: number }> = [];
+    for (const p of this.searchPins) {
+      const selected = this.selectedSearchPinId != null && p.id === this.selectedSearchPinId;
+      if (this.searchFitIds && !this.searchFitIds.has(p.id) && !selected) continue;
+      const pt = map.project([p.lng, p.lat]);
+      if (
+        !selected &&
+        !pinTipInViewport({ x: pt.x, y: pt.y }, { width: canvasW, height: canvasH }, fitPad)
+      ) {
+        continue;
+      }
+      out.push({ id: p.id, x: pt.x, y: pt.y });
+    }
+    return out;
   }
 
   searchPinState() {
