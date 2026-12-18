@@ -1,18 +1,23 @@
 {
-  "sourceCommit": "00efae5d544066fbf75bacdc64d41ecbee6239b3",
+  "sourceCommit": "a4cd4e1a1252f8ec8cee4da808fed2ce76a78381",
   "hosts": [
     "app",
-    "hjukbmntyhqlrmvlfwvp.supabase.co"
+    "dapi.kakao.com",
+    "hjukbmntyhqlrmvlfwvp.supabase.co",
+    "mts.kakaocdn.net",
+    "t1.kakaocdn.net"
   ],
   "pathPatterns": [
     "app:/",
     "app:/_next/static/chunks/:asset",
     "app:/api/extract/pending-review",
+    "app:/api/map/search",
     "app:/forgot-password",
     "app:/login",
     "app:/onboarding",
     "app:/signup",
     "app:/whats-new/v1/:asset",
+    "https://dapi.kakao.com/v2/maps/:asset",
     "https://hjukbmntyhqlrmvlfwvp.supabase.co/auth/v1/token",
     "https://hjukbmntyhqlrmvlfwvp.supabase.co/rest/v1/app_config",
     "https://hjukbmntyhqlrmvlfwvp.supabase.co/rest/v1/chat_rooms",
@@ -24,10 +29,25 @@
     "https://hjukbmntyhqlrmvlfwvp.supabase.co/rest/v1/rpc/place_representative_list_colors",
     "https://hjukbmntyhqlrmvlfwvp.supabase.co/rest/v1/user_events",
     "https://hjukbmntyhqlrmvlfwvp.supabase.co/rest/v1/users",
-    "https://hjukbmntyhqlrmvlfwvp.supabase.co/storage/v1/object/public/post-images/:asset"
+    "https://hjukbmntyhqlrmvlfwvp.supabase.co/storage/v1/object/public/post-images/:asset",
+    "https://mts.kakaocdn.net/api/v1/tile/PNG02/v28_lrpng/latest/6/245/:asset",
+    "https://mts.kakaocdn.net/api/v1/tile/PNG02/v28_lrpng/latest/6/246/:asset",
+    "https://mts.kakaocdn.net/api/v1/tile/PNG02/v28_lrpng/latest/6/247/:asset",
+    "https://mts.kakaocdn.net/api/v1/tile/PNG02/v28_lrpng/latest/6/248/:asset",
+    "https://mts.kakaocdn.net/api/v1/tile/PNG02/v28_lrpng/latest/9/29/:asset",
+    "https://mts.kakaocdn.net/api/v1/tile/PNG02/v28_lrpng/latest/9/30/:asset",
+    "https://mts.kakaocdn.net/api/v1/tile/PNG02/v28_lrpng/latest/9/31/:asset",
+    "https://mts.kakaocdn.net/api/v1/tile/PNG02/v28_lrpng/latest/9/32/:asset",
+    "https://t1.kakaocdn.net/mapjsapi/images/2x/:asset",
+    "https://t1.kakaocdn.net/mapjsapi/images/2x/transparent.gif",
+    "https://t1.kakaocdn.net/mapjsapi/js/libs/services/1.1.5/:asset",
+    "https://t1.kakaocdn.net/mapjsapi/js/main/4.5.34/:asset"
   ],
   "scripts": [
-    "app:/_next/static/:chunk"
+    "app:/_next/static/:chunk",
+    "https://t1.kakaocdn.net/mapjsapi/js/libs/services/1.1.5/services.js",
+    "https://t1.kakaocdn.net/mapjsapi/js/main/4.5.34/kakao.js",
+    "kakao-maps-sdk?libraries=services"
   ],
   "consoleErrors": [
     "Cannot read properties of undefined (reading 'maps')"

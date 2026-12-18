@@ -31,6 +31,7 @@ import {
   type SearchKfStatusMetrics,
 } from "./_searchKfMetrics";
 import { readUserSearchKfKakaoDay } from "@/lib/userSearchKfKakaoDay";
+import { filterOutAdminStatusExcludedUsers } from "@/lib/adminStatusExcludeUsers";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -179,12 +180,14 @@ async function loadMapGlMetrics(
       .gte("created_at", since7d)
       .order("created_at", { ascending: false })
       .limit(4000);
-    const rows7d = (data ?? []) as Array<{
-      event: string;
-      meta: unknown;
-      user_id?: string | null;
-      created_at?: string | null;
-    }>;
+    const rows7d = filterOutAdminStatusExcludedUsers(
+      (data ?? []) as Array<{
+        event: string;
+        meta: unknown;
+        user_id?: string | null;
+        created_at?: string | null;
+      }>,
+    );
     const cut = new Date(since24h).getTime();
     const rows24h = rows7d.filter((r) => {
       const t = r.created_at ? Date.parse(r.created_at) : NaN;
@@ -205,13 +208,19 @@ async function loadSearchKfMetrics(
   try {
     const { data } = await admin
       .from("user_events")
-      .select("event,meta")
+      .select("event,meta,user_id")
       .eq("event", "admin_map_search")
       .gte("created_at", since7d)
       .order("created_at", { ascending: false })
       .limit(4000);
     return computeSearchKfMetrics(
-      (data ?? []) as Array<{ event: string; meta: unknown }>,
+      filterOutAdminStatusExcludedUsers(
+        (data ?? []) as Array<{
+          event: string;
+          meta: unknown;
+          user_id?: string | null;
+        }>,
+      ),
     );
   } catch (e) {
     console.error("[admin/status] searchKf metrics", e);
@@ -232,11 +241,13 @@ async function loadShareSaveUsers7d(
       .order("created_at", { ascending: false })
       .limit(5000);
     return countShareSaveUsers(
-      (data ?? []) as Array<{
-        event: string;
-        meta: unknown;
-        user_id?: string | null;
-      }>,
+      filterOutAdminStatusExcludedUsers(
+        (data ?? []) as Array<{
+          event: string;
+          meta: unknown;
+          user_id?: string | null;
+        }>,
+      ),
     );
   } catch (e) {
     console.error("[admin/status] shareSaveUsers7d", e);
