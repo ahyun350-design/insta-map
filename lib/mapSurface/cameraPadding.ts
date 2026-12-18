@@ -32,14 +32,23 @@ const SEARCH_FIT_TOP = 108;
 const SEARCH_FIT_SIDE = 28;
 const SEARCH_FIT_ABOVE_SHEET = 20;
 
-/** Padding for fitting several results: search chrome on top, the visible sheet (only) below. */
-export function searchFitPadding(sheetInsetPx: number): CameraPadding {
+/**
+ * Padding for fitting several results: search chrome on top, the visible sheet (only) below.
+ * `labelPadPx` (max search-pin label width) grows left/right/top so edge names are not clipped.
+ */
+export function searchFitPadding(
+  sheetInsetPx: number,
+  opts?: { labelPadPx?: number },
+): CameraPadding {
   const sheet = Math.max(0, Math.round(sheetInsetPx));
+  const labelPad = Math.max(0, Math.round(opts?.labelPadPx ?? 0));
+  const side = Math.max(SEARCH_FIT_SIDE, labelPad);
+  const top = Math.max(SEARCH_FIT_TOP, labelPad);
   return {
-    top: SEARCH_FIT_TOP,
-    right: SEARCH_FIT_SIDE,
+    top,
+    right: side,
     bottom: sheet > 0 ? sheet + SEARCH_FIT_ABOVE_SHEET : SEARCH_FIT_SIDE,
-    left: SEARCH_FIT_SIDE,
+    left: side,
   };
 }
 

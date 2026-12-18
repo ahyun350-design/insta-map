@@ -106,6 +106,7 @@ export function MapSearchResultsSheet({
   onSearchOriginalQuery,
 }: Props) {
   const [expanded, setExpanded] = useState(false);
+  const sheetRef = useRef<HTMLDivElement | null>(null);
   const shownResults = useMemo(
     () =>
       sortDistanceOnClient && sortMode === "distance"
@@ -153,6 +154,26 @@ export function MapSearchResultsSheet({
       setDragDelta(0);
     }
   }, [open, queryLabel, results.length]);
+
+  // Keep map attribution / locate button just above this sheet (not mid-map).
+  useEffect(() => {
+    if (!open) return;
+    const el = sheetRef.current;
+    if (!el || typeof document === "undefined") return;
+    const sync = () => {
+      const h = el.getBoundingClientRect().height;
+      if (h > 40) {
+        document.documentElement.style.setProperty(
+          "--pindmap-expanded-card-h",
+          `${Math.round(h)}px`,
+        );
+      }
+    };
+    sync();
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(sync) : null;
+    ro?.observe(el);
+    return () => ro?.disconnect();
+  }, [open, expanded, shownResults.length, keyboardHeight, dragDelta]);
 
   const finishDrag = useCallback(() => {
     if (!dragStartRef.current) return;
@@ -207,6 +228,7 @@ export function MapSearchResultsSheet({
 
   return (
     <div
+      ref={sheetRef}
       className="mapSearchResultsSheet"
       style={{
         height: sheetHeight,

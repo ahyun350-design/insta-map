@@ -8539,11 +8539,56 @@ select:focus-visible {
   text-decoration: underline;
   text-underline-offset: 1px;
 }
+.expandedMapLibreAttrib.is-collapsible {
+  display: flex;
+  flex-direction: row-reverse;
+  align-items: center;
+  gap: 4px;
+  max-width: min(92vw, 340px);
+}
+.expandedMapLibreAttrib .mapLibreAttribToggle {
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  margin: 0;
+  border: none;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.72);
+  color: rgba(70, 70, 70, 0.75);
+  font-size: 12px;
+  line-height: 22px;
+  text-align: center;
+  cursor: pointer;
+  font-family: inherit;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.06);
+  text-shadow: none;
+}
+.expandedMapLibreAttrib .mapLibreAttribBody {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: inherit;
+  line-height: inherit;
+  color: inherit;
+  background: transparent;
+  border: none;
+  padding: 0;
+  margin: 0;
+  font-family: inherit;
+  text-align: right;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.expandedMapLibreAttrib.is-collapsed .mapLibreAttribBody {
+  display: none;
+}
 .expandedMapLibreStage.is-sheet-open .expandedMapLibreAttrib {
-  /* Small credit on the card's top-right edge (height measured by the page). */
+  /* Just above the results sheet / place card (height from --pindmap-expanded-card-h). */
   left: auto;
   right: max(8px, env(safe-area-inset-right, 0px));
-  bottom: calc(var(--pindmap-expanded-card-h, min(60vh, 420px)) + 3px);
+  bottom: calc(var(--pindmap-expanded-card-h, 260px) + 6px);
   font-size: 8px;
   max-width: calc(100% - 16px);
   overflow: hidden;

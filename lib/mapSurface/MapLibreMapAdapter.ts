@@ -114,6 +114,10 @@ import { installLabelDupHide } from "./labelDupHide";
 import { installHtmlMarkerOverlapHide } from "./htmlMarkerOverlapHide";
 import { installSearchPinBasemapHide } from "./searchPinBasemapHide";
 import { resolveSearchPinOverlap, SEARCH_PIN_OVERLAP_PX } from "./searchPinOverlap";
+import {
+  resolveSearchPinLabelLayout,
+  searchLabelFitPadPx,
+} from "./searchPinLabelLayout";
 import { LABEL_SORT } from "./labelSortKeys";
 import {
   composeMapCanvasToJpeg,
@@ -915,6 +919,8 @@ export class MapLibreMapAdapter implements CompactMapSurface, ExpandedMapSurface
       className,
       onClick: this.onAttributionClick ?? undefined,
       includeSangga: readSelfTilesEnabled() && !isSelfTilesBroken(),
+      // Expanded: ⓘ toggle so the credit stays small above the results sheet.
+      collapsible: this.mode === "expanded",
     });
     this.touchCleanups.push(cleanup);
   }
@@ -1383,12 +1389,29 @@ export class MapLibreMapAdapter implements CompactMapSurface, ExpandedMapSurface
         "text-field": ["coalesce", ["get", "label"], ""],
         "text-font": ["Noto Sans Bold"],
         "text-size": 12,
-        "text-anchor": "top",
-        "text-offset": [0, 0.15],
+        // Edge flip: left/right = inward of the clipped edge; default below tip.
+        "text-anchor": [
+          "match",
+          ["get", "labelAnchor"],
+          "left",
+          "left",
+          "right",
+          "right",
+          "top",
+        ],
+        "text-offset": [
+          "match",
+          ["get", "labelAnchor"],
+          "left",
+          ["literal", [0.55, 0]],
+          "right",
+          ["literal", [-0.55, 0]],
+          ["literal", [0, 0.15]],
+        ],
         "text-max-width": 8,
-        // Top of style stack → beats all basemap labels; text-optional keeps icons if two search labels collide.
-        "text-allow-overlap": false,
-        "text-ignore-placement": false,
+        // Overlap hide is applied in writeSearchPinFeatures (omit label); keep icons.
+        "text-allow-overlap": true,
+        "text-ignore-placement": true,
         "text-optional": true,
       },
       paint: {
@@ -2783,10 +2806,37 @@ export class MapLibreMapAdapter implements CompactMapSurface, ExpandedMapSurface
       } catch {
         /* style reloading */
       }
-      return { id: p.id, rank, x, y };
+      return { id: p.id, rank, x, y, label: p.label };
     });
     const resolved = resolveSearchPinOverlap(projected, this.selectedSearchPinId, SEARCH_PIN_OVERLAP_PX);
     const byId = new Map(resolved.map((r) => [r.id, r]));
+    let canvasW = 390;
+    let canvasH = 600;
+    try {
+      const c = map.getCanvas();
+      canvasW = c?.clientWidth || canvasW;
+      canvasH = c?.clientHeight || canvasH;
+    } catch {
+      /* style reloading */
+    }
+    const labelLayout = resolveSearchPinLabelLayout(
+      projected.map((p) => {
+        const r = byId.get(p.id);
+        const role = r?.role;
+        const pinAllowsLabel = role !== "hidden" && role !== "compact";
+        return {
+          id: p.id,
+          rank: p.rank,
+          x: p.x,
+          y: p.y,
+          label: p.label,
+          pinAllowsLabel,
+        };
+      }),
+      this.selectedSearchPinId,
+      { width: canvasW, height: canvasH },
+    );
+    const labelById = new Map(labelLayout.map((l) => [l.id, l]));
 
     (map.getSource(SEARCH_SOURCE) as GeoJSONSource).setData({
       type: "FeatureCollection",
@@ -2795,6 +2845,12 @@ export class MapLibreMapAdapter implements CompactMapSurface, ExpandedMapSurface
         const role: AdminSearchPinRole =
           r?.role === "hidden" ? "compact" : (r?.role as AdminSearchPinRole) || (rank === 0 ? "top" : "rest");
         const keep = role === "selected" || role === "top" ? 1 : 0;
+        const lab = labelById.get(p.id);
+        const showLabel =
+          Boolean(p.label) &&
+          r?.role !== "hidden" &&
+          role !== "compact" &&
+          lab?.showLabel !== false;
         return {
           type: "Feature" as const,
           properties: {
@@ -2804,7 +2860,8 @@ export class MapLibreMapAdapter implements CompactMapSurface, ExpandedMapSurface
             sortKey: r?.sortKey ?? LABEL_SORT.searchBase + rank,
             keep,
             hidden: r?.role === "hidden" ? 1 : 0,
-            ...(p.label && r?.role !== "hidden" && role !== "compact" ? { label: p.label } : {}),
+            labelAnchor: lab?.anchor ?? "top",
+            ...(showLabel ? { label: p.label } : {}),
           },
           geometry: { type: "Point" as const, coordinates: [p.lng, p.lat] },
         };
@@ -2874,7 +2931,11 @@ export class MapLibreMapAdapter implements CompactMapSurface, ExpandedMapSurface
     const map = this.map;
     if (!map) return;
     this.moveByUser = false;
-    fitSearchResultsOn(map, points, searchFitPadding(sheetInsetPx));
+    const labels = this.searchPins
+      .map((p) => (p.label ? String(p.label) : ""))
+      .filter((s) => s.length > 0);
+    const labelPadPx = searchLabelFitPadPx(labels);
+    fitSearchResultsOn(map, points, searchFitPadding(sheetInsetPx, { labelPadPx }));
   }
 
   searchPinPoints() {
