@@ -34,16 +34,18 @@ const SEARCH_FIT_ABOVE_SHEET = 20;
 
 /**
  * Padding for fitting several results: search chrome on top, the visible sheet (only) below.
- * `labelPadPx` (max search-pin label width) grows left/right/top so edge names are not clipped.
+ * Floors also clear the full pin icon (+16px) and optional label width so edge names stay in view.
  */
 export function searchFitPadding(
   sheetInsetPx: number,
-  opts?: { labelPadPx?: number },
+  opts?: { labelPadPx?: number; pinSidePadPx?: number; pinTopPadPx?: number },
 ): CameraPadding {
   const sheet = Math.max(0, Math.round(sheetInsetPx));
   const labelPad = Math.max(0, Math.round(opts?.labelPadPx ?? 0));
-  const side = Math.max(SEARCH_FIT_SIDE, labelPad);
-  const top = Math.max(SEARCH_FIT_TOP, labelPad);
+  const pinSide = Math.max(0, Math.round(opts?.pinSidePadPx ?? 0));
+  const pinTop = Math.max(0, Math.round(opts?.pinTopPadPx ?? 0));
+  const side = Math.max(SEARCH_FIT_SIDE, labelPad, pinSide);
+  const top = Math.max(SEARCH_FIT_TOP, labelPad, pinTop);
   return {
     top,
     right: side,

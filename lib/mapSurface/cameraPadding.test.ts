@@ -49,6 +49,13 @@ test("search fit padding: grows left/right/top by pin label width", () => {
   });
 });
 
+test("search fit padding: pin icon + 16px floors beat the chrome side floor", () => {
+  assert.deepEqual(
+    searchFitPadding(260, { pinSidePadPx: 37, pinTopPadPx: 68 }),
+    { top: 108, right: 37, bottom: 280, left: 37 },
+  );
+});
+
 test("search fit: an earlier card's inset on the map is cleared before fitting", () => {
   // Fake map holding a card camera's inset; fitBounds adds the map's inset to `padding`.
   const calls: string[] = [];

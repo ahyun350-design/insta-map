@@ -8545,6 +8545,13 @@ select:focus-visible {
   align-items: center;
   gap: 4px;
   max-width: min(92vw, 340px);
+  /* Always bottom-right ⓘ (sheet open nudges it up via is-sheet-open). */
+  left: auto;
+  right: max(8px, env(safe-area-inset-right, 0px));
+}
+.expandedMapLibreAttrib.is-collapsible.is-collapsed {
+  max-width: 28px;
+  gap: 0;
 }
 .expandedMapLibreAttrib .mapLibreAttribToggle {
   flex: 0 0 auto;
@@ -8581,8 +8588,13 @@ select:focus-visible {
   text-overflow: ellipsis;
   cursor: pointer;
 }
-.expandedMapLibreAttrib.is-collapsed .mapLibreAttribBody {
-  display: none;
+.expandedMapLibreAttrib.is-collapsed .mapLibreAttribBody,
+.expandedMapLibreAttrib .mapLibreAttribBody[hidden] {
+  display: none !important;
+  width: 0;
+  max-width: 0;
+  overflow: hidden;
+  pointer-events: none;
 }
 .expandedMapLibreStage.is-sheet-open .expandedMapLibreAttrib {
   /* Just above the results sheet / place card (height from --pindmap-expanded-card-h). */
@@ -8590,9 +8602,14 @@ select:focus-visible {
   right: max(8px, env(safe-area-inset-right, 0px));
   bottom: calc(var(--pindmap-expanded-card-h, 260px) + 6px);
   font-size: 8px;
-  max-width: calc(100% - 16px);
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.expandedMapLibreStage.is-sheet-open .expandedMapLibreAttrib.is-collapsible:not(.is-collapsed) {
+  max-width: calc(100% - 16px);
+}
+.expandedMapLibreStage.is-sheet-open .expandedMapLibreAttrib.is-collapsible.is-collapsed {
+  max-width: 28px;
 }
 
 /* Admin MapLibre fullscreen — my location (bottom-right; attrib stays bottom-left) */
