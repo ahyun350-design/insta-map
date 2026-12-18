@@ -55,6 +55,16 @@ export type SuggestTimingMeta = {
   q_len: number;
 };
 
+/** Admin MapLibre search field: key → paint (numbers only). */
+export type TypingTimingMeta = {
+  /** key / compositionupdate → next paint ms */
+  ms: number;
+  /** 1 during IME composition */
+  composing: 0 | 1;
+  /** Query length (chars only, never query text) */
+  q_len: number;
+};
+
 function safeMs(v: number): number {
   return Math.max(0, Math.round(Number(v) || 0));
 }
@@ -203,6 +213,45 @@ export function trackSuggestTiming(phases: SuggestTimingMeta): void {
       }
     } catch (err) {
       console.warn("[track] suggest_timing", err);
+    }
+  })();
+}
+
+/**
+ * Admin MapLibre search typing (typing_timing).
+ * Numbers only — never query strings. Device measurement for key → paint.
+ */
+export function trackTypingTiming(phases: TypingTimingMeta): void {
+  const meta: TypingTimingMeta = {
+    ms: safeMs(phases.ms),
+    composing: phases.composing === 1 ? 1 : 0,
+    q_len: Math.max(0, Math.round(Number(phases.q_len) || 0)),
+  };
+  try {
+    if (typeof window !== "undefined") {
+      (window as unknown as { __PINDMAP_TYPING_TIMING__?: TypingTimingMeta }).__PINDMAP_TYPING_TIMING__ =
+        meta;
+    }
+  } catch {
+    /* noop */
+  }
+  void (async () => {
+    try {
+      const {
+        data: { session },
+      } = await supabase.auth.getSession();
+      const userId = session?.user?.id;
+      if (!userId) return;
+      const { error } = await supabase.from("user_events").insert({
+        user_id: userId,
+        event: "typing_timing",
+        meta,
+      });
+      if (error) {
+        console.warn("[track] typing_timing", error.message);
+      }
+    } catch (err) {
+      console.warn("[track] typing_timing", err);
     }
   })();
 }

@@ -5,8 +5,8 @@ import { SUGGEST_DEBOUNCE_MS } from "./adminMapSearch";
 import { resolveSearchPinOverlap } from "./mapSurface/searchPinOverlap";
 
 describe("search-pin-final unit checks", () => {
-  it("SUGGEST_DEBOUNCE_MS is <= 100ms for instant autocomplete", () => {
-    assert.ok(SUGGEST_DEBOUNCE_MS <= 100, `expected <= 100, got ${SUGGEST_DEBOUNCE_MS}`);
+  it("SUGGEST_DEBOUNCE_MS is 150ms idle (IME-safe autocomplete)", () => {
+    assert.equal(SUGGEST_DEBOUNCE_MS, 150);
   });
 
   it("focus/card navy searchResultPinSvg stays distinct from red admin pins", () => {

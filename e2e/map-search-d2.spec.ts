@@ -136,42 +136,56 @@ test("D-2 search: autocomplete → card (rotation kept), recent, Enter list, roa
   await expect(recent).toHaveCount(0);
   expect(await page.evaluate(() => window.localStorage.getItem("pindmap_admin_map_recent_v1"))).toBeNull();
 
-  // 4) Enter → results list, our rows first
+  // 4) Enter → results list (or exact-destination direct card), our rows first
   await input.fill("경복궁");
   await input.press("Enter");
   const firstRow = dialog.locator(".mapSearchResultsSheetItem").first();
-  await expect(firstRow).toBeVisible({ timeout: 20_000 });
-  await expect(firstRow).toContainText("경복궁");
-  await expect(firstRow.locator(".mapSearchResultsSheetItemName"), "경복궁 (관광) above 경복궁역").toHaveText("경복궁");
-  const sheet = dialog.locator(".mapSearchResultsSheet");
-  await expect(sheet).not.toContainText("주소 없음");
-  // Kakao-first: category text is Kakao's (not our 관광명소/랜드마크 labels).
-  const gyeongbokRows = sheet
-    .locator(".mapSearchResultsSheetItem")
-    .filter({ has: page.locator(".mapSearchResultsSheetItemName", { hasText: /경복궁/ }) });
-  expect(await gyeongbokRows.count(), "경복궁 appears in Kakao-first results").toBeGreaterThan(0);
-  await page.screenshot({ path: path.join(OUT, "results.png") });
-  await firstRow.click();
-  await expect(card).toBeVisible({ timeout: 15_000 });
-  await expect(card).toContainText("경복궁");
-  expect(Math.round(await evalGl<number>(page, "getBearing")), "list pick keeps the rotation").toBe(30);
-  await card.getByRole("button", { name: "닫기" }).click();
-  await expect(card).toBeHidden({ timeout: 10_000 });
+  await expect(firstRow.or(card).first()).toBeVisible({ timeout: 20_000 });
+  if (await card.isVisible().catch(() => false)) {
+    // Exact-destination auto-open covers card + rotation; list restores after close.
+    await expect(card).toContainText("경복궁");
+    expect(Math.round(await evalGl<number>(page, "getBearing")), "exact card keeps the rotation").toBe(30);
+    await page.screenshot({ path: path.join(OUT, "results.png") });
+    await card.getByRole("button", { name: "닫기" }).click();
+    await expect(card).toBeHidden({ timeout: 10_000 });
+    await expect(firstRow).toBeVisible({ timeout: 15_000 });
+    await expect(firstRow).toContainText("경복궁");
+    await expect(firstRow.locator(".mapSearchResultsSheetItemName"), "경복궁 above 경복궁역").toHaveText("경복궁");
+    const sheet = dialog.locator(".mapSearchResultsSheet");
+    await expect(sheet).not.toContainText("주소 없음");
+    const gyeongbokRows = sheet
+      .locator(".mapSearchResultsSheetItem")
+      .filter({ has: page.locator(".mapSearchResultsSheetItemName", { hasText: /경복궁/ }) });
+    expect(await gyeongbokRows.count(), "경복궁 appears in Kakao-first results").toBeGreaterThan(0);
+  } else {
+    await expect(firstRow).toContainText("경복궁");
+    await expect(firstRow.locator(".mapSearchResultsSheetItemName"), "경복궁 (관광) above 경복궁역").toHaveText("경복궁");
+    const sheet = dialog.locator(".mapSearchResultsSheet");
+    await expect(sheet).not.toContainText("주소 없음");
+    const gyeongbokRows = sheet
+      .locator(".mapSearchResultsSheetItem")
+      .filter({ has: page.locator(".mapSearchResultsSheetItemName", { hasText: /경복궁/ }) });
+    expect(await gyeongbokRows.count(), "경복궁 appears in Kakao-first results").toBeGreaterThan(0);
+    await page.screenshot({ path: path.join(OUT, "results.png") });
+    await firstRow.click();
+    await expect(card).toBeVisible({ timeout: 15_000 });
+    await expect(card).toContainText("경복궁");
+    expect(Math.round(await evalGl<number>(page, "getBearing")), "list pick keeps the rotation").toBe(30);
+    await card.getByRole("button", { name: "닫기" }).click();
+    await expect(card).toBeHidden({ timeout: 10_000 });
+  }
 
-  // 5) 도로명주소: suggest or Enter → card
+  // 5) 도로명주소: suggest or Enter → card (clear sheet so suggest can activate)
+  const clearBtn = dialog.getByRole("button", { name: "검색 지우기" });
+  if (await clearBtn.isVisible().catch(() => false)) {
+    await clearBtn.click();
+  }
   await input.click();
   await input.fill("망원로4길 3");
+  await expect(suggest).toBeVisible({ timeout: 15_000 });
   const addrSuggest = suggest.getByTestId("admin-map-suggest-item").first();
-  if (await suggest.isVisible().catch(() => false)) {
-    await expect(addrSuggest).toContainText("망원로4길 3", { timeout: 15_000 });
-    await addrSuggest.click();
-  } else {
-    await input.press("Enter");
-    await expect(dialog.locator(".mapSearchResultsSheetItem").first()).toContainText("망원로4길 3", {
-      timeout: 20_000,
-    });
-    await dialog.locator(".mapSearchResultsSheetItem").first().click();
-  }
+  await expect(addrSuggest).toContainText("망원로4길 3", { timeout: 15_000 });
+  await addrSuggest.click();
   await expect(card).toBeVisible({ timeout: 15_000 });
   await expect(card).toContainText("망원로4길 3");
   await expect

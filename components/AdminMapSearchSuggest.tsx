@@ -1,12 +1,12 @@
 "use client";
 
 /**
- * Admin expanded MapLibre search: fast autocomplete (direct device Kakao JS SDK first,
- * <=100ms debounce, Korean IME compositionupdate live search, abort stale requests)
- * and this device's recent queries immediately on focus while the field is empty.
- * Items keep input focus on pointerdown so the first tap selects (iOS keyboard).
+ * Admin expanded MapLibre search: autocomplete after 150ms idle (IME composition
+ * resets the timer; abort stale requests) + this device's recent queries immediately
+ * on focus while the field is empty. List updates use startTransition so typing stays
+ * high priority. Items keep input focus on pointerdown so the first tap selects (iOS).
  */
-import { useEffect, useRef, useState } from "react";
+import { startTransition, useEffect, useRef, useState } from "react";
 import {
   SUGGEST_DEBOUNCE_MS,
   SUGGEST_LIMIT,
@@ -14,6 +14,7 @@ import {
   placeDisplayName,
   type OurHit,
 } from "@/lib/adminMapSearch";
+import { shouldFetchSuggest } from "@/lib/adminMapSearchTyping";
 import { trackSuggestTiming } from "@/lib/mapSurface/mapGlTelemetry";
 
 export type SuggestFetchResult = {
@@ -60,7 +61,7 @@ export function AdminMapSearchSuggest({
   const q = query.trim();
 
   useEffect(() => {
-    if (!active || q.length < 2) {
+    if (!shouldFetchSuggest(active, q.length)) {
       reqSeqRef.current += 1;
       setHits([]);
       setHitsQuery("");
@@ -83,8 +84,11 @@ export function AdminMapSearchSuggest({
           ? { hits: raw, path: "server" }
           : raw;
         const next = normalized.hits.slice(0, SUGGEST_LIMIT);
-        setHits(next);
-        setHitsQuery(q);
+        // Low priority: keep keystrokes / IME composition responsive.
+        startTransition(() => {
+          setHits(next);
+          setHitsQuery(q);
+        });
         // Measure input -> list rendered on the next paint frame.
         const recordPaint = () => {
           const now = typeof performance !== "undefined" ? performance.now() : Date.now();
