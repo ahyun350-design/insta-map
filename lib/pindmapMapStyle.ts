@@ -105,6 +105,17 @@ import {
   KOREA_BUILDINGS_SOURCE,
   warmKoreaBuildings,
 } from "@/lib/mapSurface/koreaBuildings";
+import {
+  KOREA_BUILDING_FILL_BASE,
+  KOREA_BUILDING_LAYER_MAXZOOM,
+  KOREA_BUILDING_LAYER_MINZOOM,
+  KOREA_BUILDING_OUTLINE_BASE,
+  koreaBuildingFillColor,
+  koreaBuildingFillOpacity,
+  koreaBuildingLineOpacity,
+  koreaBuildingLineWidth,
+  koreaBuildingOutlineColor,
+} from "@/lib/mapSurface/koreaBuildingPaint";
 import bundledLibertyStyle from "@/lib/mapSurface/data/liberty-style.json";
 
 /** Production-adopted themes */
@@ -170,13 +181,13 @@ export const MAP_PREVIEW_THEMES: Record<MapPreviewThemeId, MapPreviewTheme> = {
   paper: {
     id: "paper",
     label: "페이퍼",
-    // Kakao-like paper: cool gray land; white buildings float above
+    // Kakao-like paper: cool gray land; light-gray buildings float above white roads
     background: "#F2F2F0",
     land: "#F2F2F0",
     water: "#BFDDF2",
     // Deeper park green so urban parks read clearly on cool-gray land
     park: "#B8D4A8",
-    building: "#FFFFFF",
+    building: KOREA_BUILDING_FILL_BASE,
     showBuildings: true,
     road: "#FFFFFF",
     roadMinor: "#FFFFFF",
@@ -2579,55 +2590,19 @@ function appendKoreaBuildingLayers(
   if (theme.id !== "paper") return;
   if (!style.sources?.[KOREA_BUILDINGS_SOURCE]) return;
 
-  // Shop fill only when use=shop AND shop_n≥2 (large footprints with 1 shop stay white).
-  // Color kept very light so neighborhoods do not read as solid apricot.
-  const isShopFill: unknown = [
-    "all",
-    ["==", ["coalesce", ["get", "use"], ""], "shop"],
-    [">=", ["to-number", ["coalesce", ["get", "shop_n"], 0]], 2],
-  ];
-  const fillColor: unknown = [
-    "case",
-    isShopFill,
-    "#FDF1E6",
-    ["==", ["coalesce", ["get", "use"], ""], "apt"],
-    "#E8EEF2",
-    "#FFFFFF",
-  ];
-  const outlineColor: unknown = [
-    "case",
-    isShopFill,
-    "#F0DCC8",
-    ["==", ["coalesce", ["get", "use"], ""], "apt"],
-    "#C9D2DA",
-    "#D9D9D9",
-  ];
-  const fillOpacity: unknown = [
-    "interpolate",
-    ["linear"],
-    ["zoom"],
-    14.99,
-    0,
-    15,
-    0.92,
-    16,
-    0.96,
-    17,
-    1,
-    18,
-    1,
-  ];
+  const fillColor = koreaBuildingFillColor();
+  const outlineColor = koreaBuildingOutlineColor();
   const fillLayer: AnyLayer = {
     id: "building_kr_fill",
     type: "fill",
     source: KOREA_BUILDINGS_SOURCE,
     "source-layer": KOREA_BUILDINGS_LAYER,
-    minzoom: 15,
-    maxzoom: 22,
+    minzoom: KOREA_BUILDING_LAYER_MINZOOM,
+    maxzoom: KOREA_BUILDING_LAYER_MAXZOOM,
     layout: { visibility: "visible" },
     paint: {
       "fill-color": fillColor,
-      "fill-opacity": fillOpacity,
+      "fill-opacity": koreaBuildingFillOpacity(),
       "fill-outline-color": outlineColor,
     },
   };
@@ -2636,8 +2611,8 @@ function appendKoreaBuildingLayers(
     type: "line",
     source: KOREA_BUILDINGS_SOURCE,
     "source-layer": KOREA_BUILDINGS_LAYER,
-    minzoom: 15,
-    maxzoom: 22,
+    minzoom: KOREA_BUILDING_LAYER_MINZOOM,
+    maxzoom: KOREA_BUILDING_LAYER_MAXZOOM,
     layout: {
       visibility: "visible",
       "line-cap": "butt",
@@ -2645,28 +2620,8 @@ function appendKoreaBuildingLayers(
     },
     paint: {
       "line-color": outlineColor,
-      "line-width": [
-        "interpolate",
-        ["linear"],
-        ["zoom"],
-        15,
-        0.55,
-        17,
-        0.95,
-        18,
-        1.15,
-      ],
-      "line-opacity": [
-        "interpolate",
-        ["linear"],
-        ["zoom"],
-        14.99,
-        0,
-        15,
-        0.75,
-        17,
-        0.95,
-      ],
+      "line-width": koreaBuildingLineWidth(),
+      "line-opacity": koreaBuildingLineOpacity(),
     },
   };
 
@@ -2796,7 +2751,7 @@ export async function buildPindmapStyle(
         : theme.id === "neon"
           ? "#242C5C"
           : theme.id === "paper"
-            ? "#D9D9D9"
+            ? KOREA_BUILDING_OUTLINE_BASE
             : "#E2DDD2";
 
     if (isCasing(layer.id)) {
@@ -2955,11 +2910,11 @@ export async function buildPindmapStyle(
         // building_kr present: hide OMT building at all zooms (KR overzooms z17+).
         setVisibility(layer, false);
       } else if (theme.id === "paper" || theme.id === "white") {
-        // Paper without KR / white: light blocks
+        // Paper without KR / white: light-gray (paper) or theme building blocks
         paintSet(
           layer,
           "fill-color",
-          theme.id === "paper" ? "#FFFFFF" : theme.building,
+          theme.id === "paper" ? KOREA_BUILDING_FILL_BASE : theme.building,
         );
         paintSet(layer, "fill-opacity", [
           "interpolate",
