@@ -319,6 +319,23 @@ async function loadWeeklyNudgeMetrics(
       }>,
     ).filter((o) => o.user_id !== ADMIN_USER_ID && typeof o.user_id === "string");
 
+    const { data: pushRows } = await admin
+      .from("user_events")
+      .select("user_id,created_at,meta")
+      .eq("event", "push_result")
+      .gte("created_at", openSince)
+      .lte("created_at", openUntil)
+      .order("created_at", { ascending: false })
+      .limit(5000);
+
+    const filteredPush = filterOutAdminStatusExcludedUsers(
+      (pushRows ?? []) as Array<{
+        user_id?: string | null;
+        created_at: string;
+        meta?: unknown;
+      }>,
+    ).filter((o) => o.user_id !== ADMIN_USER_ID);
+
     return computeWeeklyNudgeRevisitMetrics(
       filteredNotifs.map((n) => ({
         user_id: String(n.user_id),
@@ -332,6 +349,14 @@ async function loadWeeklyNudgeMetrics(
       filteredHoldouts.map((o) => ({
         user_id: String(o.user_id),
         created_at: o.created_at,
+      })),
+      filteredPush.map((o) => ({
+        user_id: typeof o.user_id === "string" ? o.user_id : null,
+        created_at: o.created_at,
+        meta:
+          o.meta && typeof o.meta === "object"
+            ? (o.meta as { notif_type?: unknown; fcm_status?: unknown })
+            : null,
       })),
     );
   } catch (e) {

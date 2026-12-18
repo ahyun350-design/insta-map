@@ -5,13 +5,11 @@ import {
   WEEKLY_NUDGE_CONFIG_KEY,
   WEEKLY_NUDGE_HOLDOUT_EVENT,
   WEEKLY_NUDGE_TYPE,
-  assignWeeklyNudgeVariant,
-  buildWeeklyNudgeCopy,
-  campaignForVariant,
-  encodeWeeklyNudgeTargetText,
+  buildAdminMirrorNudges,
   evaluateWeeklyNudgeSendGate,
   resolveWeeklyNudgeSendMode,
   startOfNudgeWeekKstIso,
+  type AdminMirrorNudge,
 } from "@/lib/weeklyNudge";
 import {
   filterTargetsForSendMode,
@@ -63,18 +61,17 @@ async function hasSentThisNudgeWeek(
   return (count ?? 0) > 0;
 }
 
-async function ensureAdminTarget(
+/** Load admin place context for A/B mirror copy (eligibility ignored). */
+async function loadAdminMirrorNudges(
   admin: ReturnType<typeof getSupabaseAdmin>,
-  targets: NudgeTarget[],
-): Promise<NudgeTarget[]> {
-  if (targets.some((t) => t.userId === ADMIN_USER_ID)) return targets;
+): Promise<AdminMirrorNudge[]> {
   const { data: user } = await admin
     .from("users")
     .select("id,fcm_token")
     .eq("id", ADMIN_USER_ID)
     .maybeSingle();
   const token = (user as { fcm_token?: string | null } | null)?.fcm_token;
-  if (!token) return targets;
+  if (!token || !String(token).trim()) return [];
 
   const { count } = await admin
     .from("places")
@@ -92,26 +89,20 @@ async function ensureAdminTarget(
     typeof (latest as { name?: string } | null)?.name === "string"
       ? String((latest as { name: string }).name)
       : null;
-  const variant = assignWeeklyNudgeVariant(ADMIN_USER_ID);
-  const campaign = campaignForVariant(variant);
-  const copy = buildWeeklyNudgeCopy({
-    variant,
-    placeName,
-    placeCount: Math.max(1, placeCount),
-  });
-  return [
-    ...targets,
-    {
-      userId: ADMIN_USER_ID,
-      variant,
-      campaign,
-      title: copy.title,
-      body: copy.body,
-      targetText: encodeWeeklyNudgeTargetText(campaign, copy.body),
-      placeCount: Math.max(1, placeCount),
-      placeName,
-    },
-  ];
+  return buildAdminMirrorNudges({ placeName, placeCount });
+}
+
+function mirrorToTarget(m: AdminMirrorNudge): NudgeTarget {
+  return {
+    userId: m.userId,
+    variant: m.variant,
+    campaign: m.campaign,
+    title: m.title,
+    body: m.body,
+    targetText: m.targetText,
+    placeCount: m.placeCount,
+    placeName: m.placeName,
+  };
 }
 
 async function insertNudge(
@@ -194,7 +185,7 @@ async function handle(req: Request) {
 
   try {
     const selection = await loadWeeklyNudgeTargets(admin, nowMs);
-    let targets = selection.targets;
+    const targets = selection.targets;
     const holdoutUserIds = selection.holdoutUserIds;
     const summary = summarizeTargets(targets, holdoutUserIds.length);
 
@@ -208,6 +199,7 @@ async function handle(req: Request) {
         variantB: summary.variantB,
         holdout: summary.holdout,
         sent: 0,
+        adminSent: 0,
       });
     }
 
@@ -230,23 +222,32 @@ async function handle(req: Request) {
         variantB: summary.variantB,
         holdout: summary.holdout,
         sent: 0,
+        adminSent: 0,
       });
     }
 
-    if (sendMode.mode === "admin_only") {
-      targets = await ensureAdminTarget(admin, targets);
-    }
-
-    const toSend = filterTargetsForSendMode(
+    const userToSend = filterTargetsForSendMode(
       targets,
       sendMode.mode === "admin_only" ? "admin_only" : "full",
     );
+    // admin_only: user list empty; still mirror A+B to admin below.
+    const adminMirrors = (await loadAdminMirrorNudges(admin)).map(mirrorToTarget);
 
     let sent = 0;
+    let adminSent = 0;
     const errors: string[] = [];
-    for (const t of toSend) {
+
+    if (sendMode.mode === "full") {
+      for (const t of userToSend) {
+        const r = await insertNudge(admin, t);
+        if (r.ok) sent += 1;
+        else if (r.error) errors.push(r.error.slice(0, 120));
+      }
+    }
+
+    for (const t of adminMirrors) {
       const r = await insertNudge(admin, t);
-      if (r.ok) sent += 1;
+      if (r.ok) adminSent += 1;
       else if (r.error) errors.push(r.error.slice(0, 120));
     }
 
@@ -265,6 +266,7 @@ async function handle(req: Request) {
       holdout: summary.holdout,
       holdoutRecorded,
       sent,
+      adminSent,
       errors: errors.slice(0, 5),
     });
   } catch (e) {

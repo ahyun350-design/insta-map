@@ -189,6 +189,9 @@ type AdminStatusPayload = {
   /** Last weekly_nudge round: A/B/holdout + 48h app_open revisit. */
   weeklyNudge?: {
     lastRoundAt: string | null;
+    lastRoundAtKst?: string | null;
+    targetCount?: number;
+    deliverySuccess?: number;
     sent: number;
     sentA: number;
     sentB: number;
@@ -22068,6 +22071,18 @@ function HomePageContent() {
                                   {row(
                                     "이벤트 로그",
                                     `${adminStatus.userEventsEstimated ? "약 " : ""}${adminStatus.userEventsTotal.toLocaleString("ko-KR")}건`,
+                                    false,
+                                  )}
+                                  {row(
+                                    "최근 주간 알림 회차",
+                                    (() => {
+                                      const w = adminStatus.weeklyNudge;
+                                      if (!w || !w.lastRoundAt) return "회차 없음";
+                                      const when = w.lastRoundAtKst ?? w.lastRoundAt;
+                                      const targets = w.targetCount ?? w.sent;
+                                      const ok = w.deliverySuccess ?? 0;
+                                      return `${when} · 대상 ${targets} · 전달 성공 ${ok}`;
+                                    })(),
                                     false,
                                   )}
                                   {row(

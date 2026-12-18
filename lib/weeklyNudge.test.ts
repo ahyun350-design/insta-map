@@ -3,11 +3,13 @@ import { describe, it } from "node:test";
 import {
   ADMIN_USER_ID,
   assignWeeklyNudgeVariant,
+  buildAdminMirrorNudges,
   buildWeeklyNudgeCopy,
   campaignForVariant,
   encodeWeeklyNudgeTargetText,
   evaluateWeeklyNudgeSendGate,
   isEligibleWeeklyNudge,
+  isWeeklyNudgeAdminUserId,
   isWeeklyNudgeHoldout,
   isWeeklyNudgeQuietHours,
   isWeeklyNudgeSendWindow,
@@ -220,10 +222,18 @@ describe("send window / quiet hours boundaries (KST)", () => {
     );
   });
 
-  it("admin_only blocked only by quiet hours", () => {
+  it("admin_only uses same Thu window and quiet hours", () => {
     assert.deepEqual(
       evaluateWeeklyNudgeSendGate({
         nowMs: kstMs(2026, 12, 24, 12, 0),
+        mode: "admin_only",
+        alreadySentThisWeek: false,
+      }),
+      { ok: false, reason: "outside_send_window" },
+    );
+    assert.deepEqual(
+      evaluateWeeklyNudgeSendGate({
+        nowMs: kstMs(2026, 12, 24, 19, 0),
         mode: "admin_only",
         alreadySentThisWeek: true,
       }),
@@ -237,6 +247,27 @@ describe("send window / quiet hours boundaries (KST)", () => {
       }),
       { ok: false, reason: "quiet_hours" },
     );
+  });
+});
+
+describe("buildAdminMirrorNudges", () => {
+  it("always returns A and B for admin with same copy encoding", () => {
+    const mirrors = buildAdminMirrorNudges({
+      placeName: "테스트카페",
+      placeCount: 0,
+    });
+    assert.equal(mirrors.length, 2);
+    assert.equal(mirrors[0].userId, ADMIN_USER_ID);
+    assert.equal(mirrors[1].userId, ADMIN_USER_ID);
+    assert.equal(mirrors[0].variant, "a");
+    assert.equal(mirrors[1].variant, "b");
+    assert.equal(mirrors[0].campaign, "weekly_a");
+    assert.equal(mirrors[1].campaign, "weekly_b");
+    assert.match(mirrors[0].body, /테스트카페/);
+    assert.match(mirrors[1].body, /1개/);
+    assert.ok(mirrors[0].targetText.startsWith("weekly_a|"));
+    assert.ok(mirrors[1].targetText.startsWith("weekly_b|"));
+    assert.equal(isWeeklyNudgeAdminUserId(mirrors[0].userId), true);
   });
 });
 

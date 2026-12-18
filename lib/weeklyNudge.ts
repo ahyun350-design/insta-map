@@ -81,8 +81,8 @@ export function isWeeklyNudgeSendWindow(nowMs: number = Date.now()): boolean {
 }
 
 /**
- * Full send: Thu window only + never quiet hours.
- * admin_only: quiet hours still blocked; window not required (manual test).
+ * Real inserts (full + admin_only): Thu 18:30–20:30 KST only, never quiet hours.
+ * already_sent_this_week applies to full only (admin mirror does not count).
  */
 export function evaluateWeeklyNudgeSendGate(input: {
   nowMs?: number;
@@ -93,13 +93,52 @@ export function evaluateWeeklyNudgeSendGate(input: {
   if (isWeeklyNudgeQuietHours(nowMs)) {
     return { ok: false, reason: "quiet_hours" };
   }
+  if (!isWeeklyNudgeSendWindow(nowMs)) {
+    return { ok: false, reason: "outside_send_window" };
+  }
   if (input.mode === "full" && input.alreadySentThisWeek) {
     return { ok: false, reason: "already_sent_this_week" };
   }
-  if (input.mode === "full" && !isWeeklyNudgeSendWindow(nowMs)) {
-    return { ok: false, reason: "outside_send_window" };
-  }
   return { ok: true };
+}
+
+/** Admin always gets both A and B copy (same text/deeplink as users). Not in selection stats. */
+export type AdminMirrorNudge = {
+  userId: typeof ADMIN_USER_ID;
+  variant: WeeklyNudgeVariant;
+  campaign: WeeklyNudgeCampaign;
+  title: string;
+  body: string;
+  targetText: string;
+  placeCount: number;
+  placeName: string | null;
+};
+
+export function buildAdminMirrorNudges(input: {
+  placeName: string | null;
+  placeCount: number;
+}): AdminMirrorNudge[] {
+  const placeCount = Math.max(1, input.placeCount);
+  const placeName = input.placeName;
+  return (["a", "b"] as const).map((variant) => {
+    const campaign = campaignForVariant(variant);
+    const copy = buildWeeklyNudgeCopy({ variant, placeName, placeCount });
+    return {
+      userId: ADMIN_USER_ID,
+      variant,
+      campaign,
+      title: copy.title,
+      body: copy.body,
+      targetText: encodeWeeklyNudgeTargetText(campaign, copy.body),
+      placeCount,
+      placeName,
+    };
+  });
+}
+
+/** Stats / selection summaries never include admin. */
+export function isWeeklyNudgeAdminUserId(userId: string | null | undefined): boolean {
+  return typeof userId === "string" && userId === ADMIN_USER_ID;
 }
 
 /**
