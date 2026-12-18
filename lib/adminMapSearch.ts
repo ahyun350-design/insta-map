@@ -126,7 +126,8 @@ export type AdminSearchRow = {
 };
 
 export const SUGGEST_LIMIT = 8;
-export const SUGGEST_DEBOUNCE_MS = 80;
+/** Idle ms before one autocomplete fetch (IME composition resets the timer). */
+export const SUGGEST_DEBOUNCE_MS = 150;
 export const RESULT_LIMIT = 15;
 /** Kakao keyword is called only when ours return fewer rows than this. */
 export const KAKAO_FILL_BELOW = 5;

@@ -324,7 +324,11 @@ import {
   type PlacePostsListData,
 } from "@/components/PlacePostsListScreen";
 import { MapSearchResultsSheet, type MapSearchPlaceResult } from "@/components/MapSearchResultsSheet";
-import { AdminMapSearchSuggest, type SuggestFetchResult } from "@/components/AdminMapSearchSuggest";
+import {
+  AdminExpandedMapSearchField,
+  type AdminExpandedMapSearchFieldHandle,
+} from "@/components/AdminExpandedMapSearchField";
+import type { SuggestFetchResult } from "@/components/AdminMapSearchSuggest";
 import { AdminMapCategoryChips } from "@/components/AdminMapCategoryChips";
 import {
   categoryChip,
@@ -2134,6 +2138,11 @@ function HomePageContent() {
   selectedPlaceRef.current = selectedPlace;
   const [searchQuery, setSearchQuery] = useState("");
   const expandedMapSearchInputRef = useRef<HTMLInputElement | null>(null);
+  const adminMapSearchFieldRef = useRef<AdminExpandedMapSearchFieldHandle | null>(null);
+  const clearAdminMapSearchQuery = useCallback(() => {
+    setSearchQuery("");
+    adminMapSearchFieldRef.current?.clear();
+  }, []);
   const [mapSearchResults, setMapSearchResults] = useState<MapSearchPlaceResult[]>([]);
   const mapSearchResultsRef = useRef<MapSearchPlaceResult[]>([]);
   mapSearchResultsRef.current = mapSearchResults;
@@ -2168,8 +2177,6 @@ function HomePageContent() {
   const selectedSearchPinIdRef = useRef<string | null>(null);
   /** Admin MapLibre search: field focus (autocomplete) + this device's recent queries. */
   const [adminSearchFocused, setAdminSearchFocused] = useState(false);
-  const [adminSearchComposing, setAdminSearchComposing] = useState(false);
-  const adminSearchInputAtRef = useRef<number>(0);
   const [adminRecentSearches, setAdminRecentSearches] = useState<string[]>([]);
   /** Admin MapLibre discover layer — session-only, default off. */
   const [discoverLayerOn, setDiscoverLayerOn] = useState(false);
@@ -3079,7 +3086,7 @@ function HomePageContent() {
   );
 
   const handleClearMapSearch = useCallback(() => {
-    setSearchQuery("");
+    clearAdminMapSearchQuery();
     clearSearchResultPins();
     if (!selectedPlaceRef.current) clearAdminSearchMapPinsRef.current();
     categoryRequestRef.current += 1;
@@ -3095,7 +3102,7 @@ function HomePageContent() {
     mapSearchKeywordRef.current = "";
     pendingSearchCenterSyncRef.current = false;
     setShowMapResearchButton(false);
-  }, [clearSearchResultPins]);
+  }, [clearAdminMapSearchQuery, clearSearchResultPins]);
 
   /** Bottom padding so a lat/lng sits in the visible band above the place card. */
   const measureExpandedPlaceCardPaddingBottom = useCallback((): number => {
@@ -14039,7 +14046,7 @@ function HomePageContent() {
       setActiveCategoryChip(chipId);
       setCategoryLoading(chipId);
       setMapSearchSortMode(sort);
-      setSearchQuery("");
+      clearAdminMapSearchQuery();
 
       let docs: KakaoPlaceDoc[] = [];
       let code = "ok";
@@ -14090,7 +14097,7 @@ function HomePageContent() {
       setIsMapSearchSheetOpen(true);
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [addSearchResultPins, clearAdminSearchMapPins, openAdminSearchRow, showToast],
+    [addSearchResultPins, clearAdminMapSearchQuery, clearAdminSearchMapPins, openAdminSearchRow, showToast],
   );
   const runCategoryChipSearchRef = useRef(runCategoryChipSearch);
   runCategoryChipSearchRef.current = runCategoryChipSearch;
@@ -14223,7 +14230,7 @@ function HomePageContent() {
             prefetchTilesForSearchResults(ranked, 3);
           }
           fitExpandedMapToKeywordResults(ranked);
-          setSearchQuery("");
+          clearAdminMapSearchQuery();
         };
 
         const runKeywordSearchAtMapCenter = () => {
@@ -14288,7 +14295,7 @@ function HomePageContent() {
               }
             }
             pendingSearchCenterSyncRef.current = true;
-            setSearchQuery("");
+            clearAdminMapSearchQuery();
           } else {
             devLog("[PindMap:expandedMap] addressSearch fallback to keyword:", trimmed);
             runKeywordSearchAtMapCenter();
@@ -14329,7 +14336,7 @@ function HomePageContent() {
             setIsMapSearchSheetOpen(false);
             showToast("검색 결과가 없어요", "info");
             pendingSearchCenterSyncRef.current = false;
-            setSearchQuery("");
+            clearAdminMapSearchQuery();
             return;
           }
           clearSearchResultPins();
@@ -14376,7 +14383,7 @@ function HomePageContent() {
               mapNow.setBounds(bounds);
             }
           }
-          setSearchQuery("");
+          clearAdminMapSearchQuery();
         })();
         return;
       }
@@ -14385,6 +14392,7 @@ function HomePageContent() {
     },
     [
       addSearchResultPins,
+      clearAdminMapSearchQuery,
       clearSearchResultPins,
       fetchUserKfSearch,
       getExpandedMapSearchCenter,
@@ -14397,7 +14405,10 @@ function HomePageContent() {
 
   const handleSearch = () => {
     track("map_search");
-    runExpandedMapSearch(searchQuery);
+    const q =
+      adminMapSearchFieldRef.current?.getQuery()?.trim() ||
+      searchQuery;
+    runExpandedMapSearch(q);
   };
 
   const handleResearchThisArea = useCallback(() => {
@@ -20663,82 +20674,26 @@ function HomePageContent() {
                           </button>
                           {!showCourseRoute && !adminDirectionsMiniCard && (
                             <div className="expandedMapLibreSearchColumn">
-                              <div className="expandedMapLibreSearchPill">
-                                <input
-                                  ref={expandedMapSearchInputRef}
-                                  className="expandedMapLibreSearchInput"
-                                  placeholder="장소 검색"
-                                  value={searchQuery}
-                                  data-testid="expanded-maplibre-search-input"
-                                  onChange={(e) => {
-                                    adminSearchInputAtRef.current =
-                                      typeof performance !== "undefined" ? performance.now() : Date.now();
-                                    setSearchQuery(e.target.value);
-                                  }}
-                                  onCompositionStart={() => setAdminSearchComposing(true)}
-                                  onCompositionUpdate={(e) => {
-                                    setAdminSearchComposing(true);
-                                    adminSearchInputAtRef.current =
-                                      typeof performance !== "undefined" ? performance.now() : Date.now();
-                                    const liveVal = (e.target as HTMLInputElement).value;
-                                    if (typeof liveVal === "string") setSearchQuery(liveVal);
-                                  }}
-                                  onCompositionEnd={(e) => {
-                                    setAdminSearchComposing(false);
-                                    adminSearchInputAtRef.current =
-                                      typeof performance !== "undefined" ? performance.now() : Date.now();
-                                    const finalVal = (e.target as HTMLInputElement).value;
-                                    if (typeof finalVal === "string") setSearchQuery(finalVal);
-                                  }}
-                                  onFocus={() => setAdminSearchFocused(true)}
-                                  onBlur={() => {
-                                    setAdminSearchComposing(false);
-                                    setAdminSearchFocused(false);
-                                  }}
-                                  onKeyDown={(e) => {
-                                    if (e.key === "Enter") {
-                                      e.preventDefault();
-                                      handleSearch();
-                                    }
-                                  }}
-                                />
-                                {(searchQuery.trim() || mapSearchResults.length > 0) && (
-                                  <button
-                                    type="button"
-                                    className="expandedMapLibreSearchClear"
-                                    aria-label="검색 지우기"
-                                    onClick={handleClearMapSearch}
-                                  >
-                                    ×
-                                  </button>
-                                )}
-                                <button
-                                  type="button"
-                                  className="expandedMapLibreSearchIcon"
-                                  aria-label="검색"
-                                  onClick={() => handleSearch()}
-                                >
-                                  <svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden>
-                                    <circle cx="8" cy="8" r="5.5" stroke="currentColor" strokeWidth="1.5" />
-                                    <path d="M12.2 12.2L15.5 15.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-                                  </svg>
-                                </button>
-                              </div>
-                              <AdminMapSearchSuggest
-                                query={searchQuery}
-                                active={adminSearchFocused && (!isMapSearchSheetOpen || searchQuery.trim().length < 2)}
-                                composing={adminSearchComposing}
-                                inputAtMs={adminSearchInputAtRef.current}
+                              <AdminExpandedMapSearchField
+                                ref={adminMapSearchFieldRef}
+                                inputRef={expandedMapSearchInputRef}
+                                hasMapResults={mapSearchResults.length > 0}
+                                focused={adminSearchFocused}
+                                sheetOpen={isMapSearchSheetOpen}
                                 recent={adminRecentSearches}
                                 fetchHits={fetchAdminMergedHits}
+                                onFocusedChange={setAdminSearchFocused}
+                                onSearch={(q) => {
+                                  track("map_search");
+                                  runExpandedMapSearch(q);
+                                }}
+                                onClear={handleClearMapSearch}
                                 onPickHit={(hit, q) => {
                                   rememberAdminSearch(q);
                                   track("admin_map_search", adminSearchEventMeta(q, 1, "suggest"));
-                                  setSearchQuery("");
                                   void openAdminSearchHit(hit, "suggest-tap");
                                 }}
                                 onPickRecent={(q) => {
-                                  setSearchQuery(q);
                                   runExpandedMapSearch(q);
                                 }}
                                 onClearRecent={() => {
