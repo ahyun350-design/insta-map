@@ -4,7 +4,7 @@
  *   PHASE=before|after PLAYWRIGHT_BASE_URL=http://127.0.0.1:3000 \
  *     node scripts/shot-map-buildings-zoom.mjs
  *
- * Writes e2e/photos/map-buildings-zoom/{hub}-z{zoom}-{phase}.png
+ * Writes e2e/artifacts/map-buildings-zoom/{hub}-z{zoom}-{phase}.png
  */
 import { webkit, devices } from "playwright";
 import fs from "node:fs";
@@ -47,7 +47,7 @@ const BASE = (process.env.PLAYWRIGHT_BASE_URL || "http://127.0.0.1:3000").replac
   "",
 );
 const PHASE = (process.env.PHASE || "after").trim();
-const OUT = path.join(process.cwd(), "e2e/photos/map-buildings-zoom");
+const OUT = path.join(process.cwd(), "e2e/artifacts/map-buildings-zoom");
 const ZOOMS = [15, 17, 19];
 const HUBS = [
   { id: "mangwon", lat: 37.556, lng: 126.9055 },
